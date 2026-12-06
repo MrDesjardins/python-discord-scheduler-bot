@@ -43,6 +43,16 @@ The bot allows the moderator to create a single elimination tournament. The tour
 
 ![Tournament](readme_assets/TournamentReportingLost.gif)
 
+## Standalone Tourney Signups
+
+In the server with the Tourney role (`1579259660849119242`), administrators can run:
+
+- `/tourney publish channel:<channel> [details:<announcement text>]` to post signup buttons in a text or announcement channel. Only one post can be open at a time. If it is deleted, run `publish` again to replace it.
+- `/tourney roster` to privately see the current Tourney role holders and headcount. A long roster is attached as a text file.
+- `/tourney close` to stop joins and withdrawals on the post. Existing role holders keep their roles, and the roster remains available. A new post uses the same role, so existing holders are still signed up.
+
+The bot needs **Manage Roles**, with its highest role above the Tourney role, and **View Channel**, **Send Messages**, **Embed Links**, and **Read Message History** in the signup channel. Players can use **Join Tourney** and **Withdraw** to add and remove the role. Set channel permissions for the Tourney role in Discord as those channels open. These signups are separate from automated brackets and betting.
+
 # Bets
 
 For every tournament, user can bet on matches. The user can see the leaderboard of the bets and the active bets. The system determines the odds depending of some statistics and adjust dynamically the bet as people vote.
