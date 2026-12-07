@@ -41,7 +41,7 @@ def discord_server():
     role = Mock(spec=discord.Role, id=tourney.TOURNEY_ROLE_ID)
     role.is_assignable.return_value = True
 
-    member = Mock(spec=discord.Member, id=MEMBER_ID)
+    member = Mock(spec=discord.Member, id=MEMBER_ID, display_name="Tester", name="tester")
     member.get_role.return_value = None
 
     async def add_role(*_args, **_kwargs):
@@ -56,6 +56,7 @@ def discord_server():
     guild.get_role.side_effect = lambda role_id: role if role_id == role.id else None
     guild.me.guild_permissions = discord.Permissions(manage_roles=True)
     guild.fetch_member = AsyncMock(return_value=member)
+    guild.members = [member]
     channel = Mock(spec=discord.TextChannel, id=CHANNEL_ID, guild=guild)
     channel.permissions_for.return_value = discord.Permissions(
         view_channel=True, send_messages=True, embed_links=True, read_message_history=True
@@ -67,6 +68,7 @@ def discord_server():
         jump_url="https://discord.com/channels/10/20/30",
         embeds=[],
     )
+    message.edit = AsyncMock()
     channel.send = AsyncMock(return_value=message)
     channel.fetch_message = AsyncMock(return_value=message)
     return SimpleNamespace(guild=guild, channel=channel, message=message, member=member, role=role)
@@ -157,6 +159,14 @@ async def test_join_withdraw_after_reload_use_fresh_role_state_and_reject_other_
     server.member.add_roles.assert_awaited_once_with(server.role, reason="Joined via the Tourney signup post")
     server.member.remove_roles.assert_awaited_once_with(server.role, reason="Withdrew via the Tourney signup post")
     assert not server.member.get_role(tourney.TOURNEY_ROLE_ID)
+
+    # Each effective click edits the post, and the last one (withdrawal) leaves an empty list.
+    joined_edit, withdrawn_edit = server.message.edit.await_args_list
+    assert joined_edit.kwargs["embed"].fields[-1].name == "Signed up · 1"
+    assert "Tester" in joined_edit.kwargs["embed"].fields[-1].value
+    assert withdrawn_edit.kwargs["embed"].fields[-1].name == "Signed up · 0"
+    assert withdrawn_edit.kwargs["embed"].fields[-1].value == "No one has joined yet."
+    assert withdrawn_edit.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 @pytest.mark.asyncio

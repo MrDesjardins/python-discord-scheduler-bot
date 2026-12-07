@@ -18,6 +18,8 @@ POST_CACHE_KEY = "GuildTourneySignupPost"
 MISSING_ROLE = "The Tourney signup role does not exist in this server."
 ROLE_PERMISSIONS = "I need Manage Roles and a bot role above the Tourney role to update signups."
 STORAGE_ERROR = "I couldn't access the saved Tourney signup state. Please try again later."
+ROSTER_FIELD_PREFIX = "Signed up · "
+ROSTER_FIELD_LIMIT = 1024
 
 
 @dataclass(frozen=True)
@@ -59,11 +61,53 @@ class TourneySignupView(discord.ui.View):
         await self.cog.change_signup(interaction, joining=False)
 
 
-def _signup_embed(details: str | None = None) -> discord.Embed:
+def _role_members(guild: discord.Guild) -> list[discord.Member]:
+    """Return the guild's cached members that currently hold the Tourney role.
+
+    Use the member cache (the bot enables the Members intent) instead of fetch_members:
+    the latter paginates the whole guild with a 1 request/second budget, which is too
+    slow to run on every signup click.
+    """
+    return [member for member in guild.members if member.get_role(TOURNEY_ROLE_ID) is not None]
+
+
+def _sorted_members(members: list[discord.Member]) -> list[discord.Member]:
+    """Sort a roster by display name, then id, for a stable post listing."""
+    return sorted(members, key=lambda member: (member.display_name.casefold(), member.id))
+
+
+def _roster_value(members: list[discord.Member]) -> str:
+    """Render members as a compact bullet list that fits one Discord embed field."""
+    if not members:
+        return "No one has joined yet."
+    names = [
+        f"• {discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))}" for member in members
+    ]
+    shown: list[str] = []
+    for index, name in enumerate(names):
+        remaining = len(names) - index - 1
+        trailer = f"\n…and {remaining} more" if remaining else ""
+        candidate = "\n".join([*shown, name])
+        if shown and len(candidate) + len(trailer) > ROSTER_FIELD_LIMIT:
+            break
+        shown.append(name)
+    value = "\n".join(shown)
+    remaining = len(names) - len(shown)
+    if remaining:
+        value += f"\n…and {remaining} more"
+    return value
+
+
+def _roster_field(members: list[discord.Member]) -> tuple[str, str]:
+    """Build the name and value for the signed-up list field."""
+    return f"{ROSTER_FIELD_PREFIX}{len(members)}", _roster_value(members)
+
+
+def _signup_embed(details: str | None = None, members: list[discord.Member] | None = None) -> discord.Embed:
     description = "The Tourney role marks your entry and gives you access as Tourney channels open."
     if details and details.strip():
         description += f"\n\n**Announcement**\n{details.strip()}"
-    return (
+    embed = (
         discord.Embed(title="🏆 Tourney Signups", description=description, color=discord.Color.blurple())
         .add_field(
             name="How to sign up",
@@ -75,6 +119,10 @@ def _signup_embed(details: str | None = None) -> discord.Embed:
         )
         .set_footer(text="TOURNEY  •  SIGNUPS OPEN")
     )
+    if members is not None:
+        name, value = _roster_field(members)
+        embed.add_field(name=name, value=value, inline=False)
+    return embed
 
 
 def _role_is_assignable(guild: discord.Guild, role: discord.Role) -> bool:
@@ -158,7 +206,9 @@ class TourneySignups(commands.GroupCog, group_name="tourney", group_description=
         view.stop()
         try:
             message = await channel.send(
-                embed=_signup_embed(details), view=view, allowed_mentions=discord.AllowedMentions.none()
+                embed=_signup_embed(details, _sorted_members(_role_members(guild))),
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
             return "I couldn't publish the signup post. Check the channel and my permissions, then try again."
@@ -304,40 +354,79 @@ class TourneySignups(commands.GroupCog, group_name="tourney", group_description=
                         and post.is_open
                         and (post.channel_id, post.message_id) == (interaction.channel_id, message.id)
                     ):
-                        response = await self._change_role(guild, interaction.user.id, joining=joining)
+                        response, changed = await self._change_role(guild, interaction.user.id, joining=joining)
+                        if changed is not None:
+                            await self._refresh_roster(guild, post, changed, joining=joining)
             except SQLiteError as exc:
                 print_error_log(f"Tourney: could not check signup state in guild {guild.id}: {exc}")
                 response = STORAGE_ERROR
         await interaction.followup.send(response, ephemeral=True)
 
-    async def _change_role(self, guild: discord.Guild, member_id: int, *, joining: bool) -> str:
+    async def _change_role(
+        self, guild: discord.Guild, member_id: int, *, joining: bool
+    ) -> tuple[str, discord.Member | None]:
+        """Apply the role change and return the response plus the changed member, if any."""
         role = guild.get_role(TOURNEY_ROLE_ID)
         if role is None:
-            return MISSING_ROLE
+            return MISSING_ROLE, None
         if not _role_is_assignable(guild, role):
-            return ROLE_PERMISSIONS
+            return ROLE_PERMISSIONS, None
 
         try:
             # The button payload can predate an earlier queued click; fetch the member after taking the lock.
             member = await guild.fetch_member(member_id)
             has_role = member.get_role(TOURNEY_ROLE_ID) is not None
             if has_role == joining:
-                return (
+                message = (
                     "You're already signed up for the Tourney." if joining else "You're not signed up for the Tourney."
                 )
+                return message, None
             if joining:
                 await member.add_roles(role, reason="Joined via the Tourney signup post")
             else:
                 await member.remove_roles(role, reason="Withdrew via the Tourney signup post")
         except (discord.Forbidden, discord.NotFound):
-            return "I couldn't change your Tourney role. Ask an administrator to check the role and my permissions."
+            return (
+                "I couldn't change your Tourney role. Ask an administrator to check the role and my permissions.",
+                None,
+            )
         except discord.HTTPException:
-            return "Discord couldn't update your Tourney signup right now. Please try again."
+            return "Discord couldn't update your Tourney signup right now. Please try again.", None
         return (
-            "You're signed up! Your Tourney role gives you access as Tourney channels open."
-            if joining
-            else "You've withdrawn from the Tourney. The Tourney role was removed."
+            (
+                "You're signed up! Your Tourney role gives you access as Tourney channels open."
+                if joining
+                else "You've withdrawn from the Tourney. The Tourney role was removed."
+            ),
+            member,
         )
+
+    async def _refresh_roster(
+        self, guild: discord.Guild, post: SignupPost, member: discord.Member, *, joining: bool
+    ) -> None:
+        """Edit the signup post so its signed-up list matches the current role holders."""
+        try:
+            message = await self._fetch_post(guild.id, post)
+        except (discord.NotFound, discord.HTTPException) as exc:
+            print_error_log(f"Tourney: could not fetch signup post to update roster in guild {guild.id}: {exc}")
+            return
+
+        # The gateway member cache can lag this click, so fold the member we just changed in explicitly.
+        members = [holder for holder in _role_members(guild) if holder.id != member.id]
+        if joining:
+            members.append(member)
+
+        embed = message.embeds[0].copy() if message.embeds else _signup_embed()
+        # Drop any previous roster field before adding the fresh one so repeated clicks don't stack lists.
+        for index in range(len(embed.fields) - 1, -1, -1):
+            if (embed.fields[index].name or "").startswith(ROSTER_FIELD_PREFIX):
+                embed.remove_field(index)
+        name, value = _roster_field(_sorted_members(members))
+        embed.add_field(name=name, value=value, inline=False)
+        try:
+            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.NotFound, discord.HTTPException) as exc:
+            print_error_log(f"Tourney: could not update signup roster in guild {guild.id}: {exc}")
 
 
 async def setup(bot: commands.Bot) -> None:
