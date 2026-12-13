@@ -79,6 +79,7 @@ from deps.siege import (
     get_aggregation_all_activities,
     get_statscc_activity,
     get_user_rank_siege,
+    is_statscc_ranked_between_rounds,
     is_statscc_ranked_detail,
     is_statscc_ranked_match_start,
     parse_statscc_ranked_score_from_activity,
@@ -115,7 +116,11 @@ def _is_ranked_match_activity(detail: str | None) -> bool:
     """
     if not detail:
         return False
-    return casefold_startswith(detail, ("RANKED match", "Ranked on ")) or is_statscc_ranked_detail(detail)
+    return (
+        casefold_startswith(detail, ("RANKED match",))
+        or is_statscc_ranked_between_rounds(detail)
+        or is_statscc_ranked_detail(detail)
+    )
 
 
 def _ranked_match_participant_ids(user_activities: dict[int, Any]) -> set[int]:

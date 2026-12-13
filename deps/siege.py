@@ -9,6 +9,7 @@ import discord
 from deps.models import ActivityTransition, SiegeActivityAggregation
 from deps.mybot import MyBot
 from deps.log import print_log
+from deps.tribemarkets import infer_map_name
 
 NO_RANK_ROLE = "Unranked"
 
@@ -301,9 +302,6 @@ _STATSCC_MATCH_END_SCORE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# "<phase>: Ranked on <map>" -> "<map>" (case-insensitive: stats.cc casing is not guaranteed).
-_STATSCC_MAP_RE = re.compile(r"ranked on\s+(?P<map>.+?)\s*$", re.IGNORECASE)
-
 
 def _details_allowed_for_statscc_ranked_score(details: str) -> bool:
     """
@@ -311,7 +309,7 @@ def _details_allowed_for_statscc_ranked_score(details: str) -> bool:
 
     Includes ``Ranked on <map>`` (post-debounce presence often drops the ``Match Ending:`` prefix).
     """
-    return is_statscc_ranked_detail(details) or casefold_startswith(details, ("Ranked on ",))
+    return is_statscc_ranked_detail(details) or is_statscc_ranked_between_rounds(details)
 
 
 @dataclass(frozen=True)
@@ -370,10 +368,7 @@ def parse_statscc_ranked_score_from_activity(
     their_score = int(score_match.group("b"))
     is_tie = outcome == "tied"
     won = outcome == "winning" and not is_tie
-    map_name: Optional[str] = None
-    map_match = _STATSCC_MAP_RE.search(details)
-    if map_match:
-        map_name = map_match.group("map").strip() or None
+    map_name = infer_map_name(details)
     # "Match Ending:" appears between rounds too (logs: 1-1 tied then Picking Operators), so the score
     # must also be decided (see statscc_ranked_score_is_decided) before we treat it as final.
     details_l = details.casefold()
@@ -435,7 +430,9 @@ def _is_statscc_mode_detail(detail: Optional[str], mode: str) -> bool:
         return False
     if detail.casefold() == mode.casefold():  # bare "Ranked" / "Standard" between matches
         return True
-    return mode.casefold() in detail.casefold() and casefold_startswith(detail, _STATSCC_MATCH_PREFIXES)
+    # Whole word only: "Picking Operators: Unranked on Coastline" is not a ranked match.
+    has_mode_word = re.search(rf"\b{re.escape(mode)}\b", detail, re.IGNORECASE) is not None
+    return has_mode_word and casefold_startswith(detail, _STATSCC_MATCH_PREFIXES)
 
 
 def is_statscc_ranked_detail(detail: Optional[str]) -> bool:
@@ -448,6 +445,14 @@ def _is_statscc_standard_detail(detail: Optional[str]) -> bool:
     return _is_statscc_mode_detail(detail, "Standard")
 
 
+def is_statscc_ranked_between_rounds(detail: Optional[str]) -> bool:
+    """True for the bare between-rounds detail ``Ranked on <map>``, ``Ranked Flex on <map>``
+    or ``Ranked Solo/Duo on <map>``. A bare playlist without a map (``Ranked Solo/Duo``) is
+    the match handoff, not a round of the current match.
+    """
+    return casefold_startswith(detail, ("Ranked",)) and infer_map_name(detail) is not None
+
+
 def _is_statscc_ranked_in_progress_detail(detail: Optional[str]) -> bool:
     """True when the player is already inside a ranked match, so a following
     ``Picking Operators: Ranked`` is the next round rather than a new match.
@@ -456,7 +461,7 @@ def _is_statscc_ranked_in_progress_detail(detail: Optional[str]) -> bool:
     and treating it as in-progress hid the real ``Ranked`` -> ``Picking Operators``
     new-match transition (commit 993b1f1).
     """
-    return casefold_startswith(detail, _STATSCC_MATCH_PREFIXES) or casefold_startswith(detail, ("Ranked on ",))
+    return casefold_startswith(detail, _STATSCC_MATCH_PREFIXES) or is_statscc_ranked_between_rounds(detail)
 
 
 def is_statscc_ranked_match_start(before: Optional[str], after: Optional[str]) -> bool:

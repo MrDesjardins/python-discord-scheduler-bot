@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -117,12 +118,15 @@ def score_reached_close_threshold(our_score: int, their_score: int, *, threshold
     return max(our_score, their_score) >= threshold and our_score != their_score
 
 
+# "Ranked on Villa" and, since Siege split ranked into two playlists, "Ranked Flex on Kafe" or
+# "Picking Operators: Ranked Solo/Duo on Border". The word boundary keeps "Unranked on <map>" out.
+_STATSCC_RANKED_MAP_RE = re.compile(r"\branked\b[^:]*?\son\s+(?P<map>.+?)\s*$", re.IGNORECASE)
+
+
 def infer_map_name(details: str | None) -> str | None:
-    """Extract a map from a stats.cc detail such as ``Ranked on Villa``."""
-    if not details or "Ranked on " not in details:
-        return None
-    map_name = details.split("Ranked on ", 1)[1].strip()
-    return map_name or None
+    """Extract the map from a ranked stats.cc detail, whatever the ranked playlist name."""
+    match = _STATSCC_RANKED_MAP_RE.search(details or "")
+    return match.group("map") if match else None
 
 
 def build_market_title(

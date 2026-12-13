@@ -13,6 +13,7 @@ from deps.siege import (
     get_statscc_activity,
     get_aggregation_statscc_activity,
     get_aggregation_all_activities,
+    is_statscc_ranked_between_rounds,
     is_statscc_ranked_detail,
     _is_statscc_detail,
     parse_statscc_ranked_match_ending,
@@ -324,6 +325,49 @@ def test_statscc_aggregation_new_round_from_bare_ranked_state() -> None:
     assert result.looking_ranked_match == 1
 
 
+def test_statscc_aggregation_new_round_from_split_ranked_playlists() -> None:
+    """Ranked Flex / Ranked Solo/Duo between rounds is the same match, not a new one (prod log, Dec 12)."""
+    dict_users_activities: dict[int, ActivityTransition] = {
+        1: ActivityTransition("Ranked Solo/Duo on Border", "Picking Operators: Ranked Solo/Duo on Border"),
+        2: ActivityTransition("Ranked Flex on Oregon", "Picking Operators: Ranked Flex on Oregon"),
+    }
+    result = get_aggregation_statscc_activity(dict_users_activities)
+    assert result.looking_ranked_match == 0
+    assert result.playing_rank == 2
+
+
+def test_statscc_aggregation_new_match_from_bare_split_ranked_playlist() -> None:
+    """A bare playlist without a map is the match handoff, so the next Picking Operators is a new match."""
+    dict_users_activities: dict[int, ActivityTransition] = {
+        1: ActivityTransition("Ranked Solo/Duo", "Picking Operators: Ranked Solo/Duo on Border"),
+        2: ActivityTransition("In Queue", "Picking Operators: Ranked Flex on Oregon"),
+    }
+    result = get_aggregation_statscc_activity(dict_users_activities)
+    assert result.looking_ranked_match == 2
+
+
+def test_statscc_unranked_is_not_ranked() -> None:
+    assert is_statscc_ranked_detail("Picking Operators: Unranked on Coastline") is False
+    assert is_statscc_ranked_detail("In round: Unranked on Coastline") is False
+    assert is_statscc_ranked_between_rounds("Unranked on Coastline") is False
+    dict_users_activities: dict[int, ActivityTransition] = {
+        1: ActivityTransition("Unranked on Coastline", "Picking Operators: Unranked on Coastline"),
+    }
+    result = get_aggregation_statscc_activity(dict_users_activities)
+    assert result.looking_ranked_match == 0
+    assert result.playing_rank == 0
+
+
+def test_statscc_ranked_between_rounds() -> None:
+    assert is_statscc_ranked_between_rounds("Ranked on Villa") is True
+    assert is_statscc_ranked_between_rounds("Ranked Solo/Duo on Border") is True
+    assert is_statscc_ranked_between_rounds("ranked flex on Kafe Dostoyevsky") is True
+    assert is_statscc_ranked_between_rounds("Ranked Solo/Duo") is False
+    assert is_statscc_ranked_between_rounds("Ranked") is False
+    assert is_statscc_ranked_between_rounds("Picking Operators: Ranked Flex on Oregon") is False
+    assert is_statscc_ranked_between_rounds(None) is False
+
+
 def test_statscc_aggregation_actual_new_match_from_queue() -> None:
     """Test that transitioning from In Queue to Picking Operators IS a new match"""
     dict_users_activities: dict[int, ActivityTransition] = {
@@ -522,6 +566,24 @@ def test_parse_statscc_ranked_score_winning_in_round_details() -> None:
     assert r.their_score == 2
     assert r.map_name == "Nighthaven Labs"
     assert r.is_match_complete is False
+
+
+def test_parse_statscc_ranked_score_split_ranked_playlists() -> None:
+    between_rounds = _make_activity("stats.cc", "Ranked Solo/Duo on Border", state="Winning: 1 - 0")
+    r = parse_statscc_ranked_score_from_activity(between_rounds)
+    assert r is not None
+    assert (r.our_score, r.their_score, r.map_name) == (1, 0, "Border")
+
+    match_end = _make_activity("stats.cc", "Match Ending: Ranked Flex on Kafe Dostoyevsky", state="Winning: 4 - 1")
+    r = parse_statscc_ranked_score_from_activity(match_end)
+    assert r is not None
+    assert r.map_name == "Kafe Dostoyevsky"
+    assert r.is_match_complete is True
+
+
+def test_parse_statscc_ranked_score_ignores_unranked() -> None:
+    act = _make_activity("stats.cc", "Match Ending: Unranked on Coastline", state="Winning: 4 - 1")
+    assert parse_statscc_ranked_score_from_activity(act) is None
 
 
 def test_parse_statscc_ranked_match_ending_wrong_activity_name() -> None:

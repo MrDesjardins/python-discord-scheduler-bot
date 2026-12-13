@@ -31,6 +31,10 @@ def test_score_reached_close_threshold_for_first_to_two_scores():
 def test_infer_map_name_from_stats_cc_details():
     assert infer_map_name("Ranked on Villa") == "Villa"
     assert infer_map_name("Match Ending: Ranked on Oregon") == "Oregon"
+    assert infer_map_name("Picking Operators: Ranked Solo/Duo on Border") == "Border"
+    assert infer_map_name("Ranked Flex on Kafe Dostoyevsky") == "Kafe Dostoyevsky"
+    assert infer_map_name("Ranked Solo/Duo") is None
+    assert infer_map_name("Picking Operators: Unranked on Coastline") is None
     assert infer_map_name("Casual on Villa") is None
     assert infer_map_name(None) is None
 
