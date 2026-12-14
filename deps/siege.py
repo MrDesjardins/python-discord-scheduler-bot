@@ -182,11 +182,16 @@ def get_siege_activity(member: discord.Member) -> Optional[discord.Activity]:
     for activity in member.activities:
         if isinstance(activity, discord.Activity):
             print_log(
-                f"Activity found: {activity.name}, Details: {activity.details if activity.details else 'No details'}, State: {activity.state if activity.state else 'No state'}, Party: {activity.party if activity.party else 'No party'}, State: {activity.state if activity.state else 'No state'}, Type: {activity.type}"
+                f"Activity found: {activity.name}, Details: {activity.details if activity.details else 'No details'}, State: {activity.state if activity.state else 'No state'}, Party: {activity.party if activity.party else 'No party'}, State: {activity.state if activity.state else 'No state'}, Type: {activity.type}, Images: {activity.large_image_text} / {activity.small_image_text}"
             )
             if activity.name == "Rainbow Six Siege" or activity.name == "Tom Clancy's Rainbow Six Siege X":
                 return activity
     return None
+
+
+# Native Siege matches whose end (back to "in MENU") means the players are ready for more.
+# The game reports "UNRANKED match - Round 2 / 6" (prod log, Dec 2026) next to "RANKED match ...".
+_NATIVE_LFG_MATCH_PREFIXES = ("RANKED match", "STANDARD match", "UNRANKED match")
 
 
 def get_aggregation_siege_activity(
@@ -243,15 +248,11 @@ def get_aggregation_siege_activity(
             )
         ) and aft == "in MENU":
             done_warming_up_waiting_in_menu += 1
-        if (
-            bef is not None
-            and (bef.startswith("RANKED match") or bef.startswith("STANDARD match"))
-            and aft == "in MENU"
-        ):
+        if bef is not None and bef.startswith(_NATIVE_LFG_MATCH_PREFIXES) and aft == "in MENU":
             done_match_waiting_in_menu += 1
         if aft is not None and aft.startswith("RANKED match"):
             playing_rank += 1
-        if aft is not None and aft.startswith("STANDARD match"):
+        if aft is not None and aft.startswith(("STANDARD match", "UNRANKED match")):
             playing_standard += 1
         # Detect ranked match START. Native Siege can skip the "Looking for" state
         # and transition directly from the main menu when Discord misses an update.
@@ -497,6 +498,19 @@ def _is_statscc_detail(detail: Optional[str]) -> bool:
     return _is_statscc_bare_playlist(detail, "Ranked") or _is_statscc_bare_playlist(detail, "Standard")
 
 
+def _is_statscc_any_match_detail(detail: Optional[str]) -> bool:
+    """True for any in-match stats.cc detail, whatever the playlist.
+
+    Since 2026-12-13 (prod log) stats.cc often drops the playlist: ``Match Ending: Kanal``,
+    ``In round: Nighthaven Labs``. The phase prefix still proves the player is in a match.
+    """
+    return (
+        is_statscc_ranked_detail(detail)
+        or _is_statscc_standard_detail(detail)
+        or casefold_startswith(detail, _STATSCC_MATCH_PREFIXES)
+    )
+
+
 def _is_statscc_warmup(detail: Optional[str]) -> bool:
     """Return True if the stats.cc detail indicates a warmup activity."""
     return casefold_startswith(detail, _STATSCC_WARMUP)
@@ -540,22 +554,18 @@ def get_aggregation_statscc_activity(
             count_in_menu += 1
         if bef is not None and aft is None:
             user_leaving += 1
-        # Ranked match done, back to menu
-        if is_statscc_ranked_detail(bef) and _casefold_in(aft, _STATSCC_MAIN_MENU):
-            done_match_waiting_in_menu += 1
-        # Standard match done, back to menu
-        if _is_statscc_standard_detail(bef) and _casefold_in(aft, _STATSCC_MAIN_MENU):
+        # Any match done (ranked, standard, or a playlist stats.cc no longer names), back to menu
+        if _is_statscc_any_match_detail(bef) and _casefold_in(aft, _STATSCC_MAIN_MENU):
             done_match_waiting_in_menu += 1
 
         # Warming up done
         if _is_statscc_warmup(bef) and _casefold_in(aft, _STATSCC_MAIN_MENU):
             done_warming_up_waiting_in_menu += 1
 
-        # Currently in a ranked match
+        # Currently in a ranked match; any other match (including an unnamed playlist) counts as standard
         if is_statscc_ranked_detail(aft):
             playing_rank += 1
-        # Currently in a standard match
-        if _is_statscc_standard_detail(aft):
+        elif _is_statscc_any_match_detail(aft):
             playing_standard += 1
         # Detect ranked match START: a transition INTO "Picking Operators: Ranked ..."
         # from a state that is not already inside a ranked match. Between rounds the

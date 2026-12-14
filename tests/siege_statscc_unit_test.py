@@ -278,6 +278,28 @@ def test_all_activities_unranked_done_back_to_menu() -> None:
     assert result.playing_standard == 1
 
 
+def test_all_activities_match_without_playlist_done_back_to_menu() -> None:
+    """Since 2026-12-13 stats.cc drops the playlist ("Match Ending: Coastline"); LFG must still fire (prod log)."""
+    dict_users_activities: dict[int, Union[ActivityTransition, None]] = {
+        1: ActivityTransition("Match Ending: Coastline", "At the Main Menu"),
+        2: ActivityTransition("Prep Phase: Nighthaven Labs", "In round: Nighthaven Labs"),
+    }
+    result = get_aggregation_all_activities(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 1
+    assert (result.playing_rank, result.playing_standard) == (0, 1)
+
+
+def test_native_unranked_match_done_back_to_menu() -> None:
+    """The game reports "UNRANKED match - Round 2 / 6" (prod log); finishing one is ready to play."""
+    dict_users_activities: dict[int, Union[ActivityTransition, None]] = {
+        1: ActivityTransition("UNRANKED match - Round 6 / 6 -Match point", "in MENU"),
+        2: ActivityTransition("in MENU", "UNRANKED match - Round 1 / 6"),
+    }
+    result = get_aggregation_all_activities(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 1
+    assert (result.playing_rank, result.playing_standard) == (0, 1)
+
+
 def test_bare_ranked_playlist_is_statscc_ranked() -> None:
     assert _is_statscc_detail("Ranked Solo/Duo") is True
     assert is_statscc_ranked_detail("Ranked Flex") is True
