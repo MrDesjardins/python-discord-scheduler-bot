@@ -131,6 +131,9 @@ def get_user_gaming_session_stats(
     ]
     if len(matches_recent) == 0:
         return None
+    # Only Flex matches carry rank points: Solo/Duo and placement rows report 0 and would
+    # otherwise show a session starting or ending at 0 points.
+    rated = [match for match in matches_recent if match.rank_points > 0]
     return UserMatchInfoSessionAggregate(
         matches_recent=matches_recent,
         match_count=len(matches_recent),
@@ -141,9 +144,9 @@ def get_user_gaming_session_stats(
         total_assist_count=sum(match.assist_count for match in matches_recent),
         total_tk_count=sum(match.tk_count for match in matches_recent),
         started_rank_points=(
-            matches_recent[-1].rank_points - (matches_recent[-1].points_gained or 0) if matches_recent else 0
+            rated[-1].rank_points - (rated[-1].points_gained or 0) if rated else 0
         ),  # Subtract the points gained in the match to get the starting rank points
-        ended_rank_points=matches_recent[0].rank_points if matches_recent else 0,
+        ended_rank_points=rated[0].rank_points if rated else 0,
         total_gained_points=sum((match.points_gained or 0) for match in matches_recent),
         ubisoft_username_active=username,
         total_round_with_aces=sum(match.ace_count for match in matches_recent),
@@ -179,16 +182,20 @@ def current_season_rank_from_matches(
     matches: List[UserFullMatchStats], played_after: datetime
 ) -> Optional[tuple[str, int]]:
     """
-    The rank after the newest ranked match played after ``played_after``, as (rank_name, rank_points).
-    Saves a profile request. None when there is no such match or it carries no rank: placement
-    matches report 0 points and "Unknown", which must not strip the member's rank role.
+    The rank after the newest rated match played after ``played_after``, as (rank_name, rank_points).
+    Saves a profile request. Placement and Ranked Solo/Duo matches report 0 points and "Unknown"
+    (Flex is the tracked rank), so they are skipped and never strip the member's rank role.
     """
-    recent = [match for match in matches if match.match_timestamp > played_after and not match.is_rollback]
+    recent = [
+        match
+        for match in matches
+        if match.match_timestamp > played_after and not match.is_rollback and match.rank_points > 0
+    ]
     if len(recent) == 0:
         return None
     newest = max(recent, key=lambda match: match.match_timestamp)
     rank_name = _normalize_rank_name(newest.rank_name, NO_RANK_ROLE)
-    if newest.rank_points <= 0 or rank_name == NO_RANK_ROLE:
+    if rank_name == NO_RANK_ROLE:
         return None
     return (rank_name, newest.rank_points)
 

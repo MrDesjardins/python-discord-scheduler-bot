@@ -424,11 +424,20 @@ def _casefold_in(text: Optional[str], options: tuple[str, ...]) -> bool:
     return text is not None and any(text.casefold() == option.casefold() for option in options)
 
 
+def _is_statscc_bare_playlist(detail: str, mode: str) -> bool:
+    """True for the bare playlist shown between matches: ``Ranked``, ``Ranked Solo/Duo``, ``Ranked Flex``
+    or ``Standard``: the mode plus at most one playlist word. A map (``Ranked Solo/Duo on Border``), a
+    phase prefix or native Siege's ``RANKED match 1 of 2`` makes it something else.
+    """
+    pattern = rf"{re.escape(mode)}(?:\s+(?!match\b)[^\s:]+)?"
+    return re.fullmatch(pattern, detail.strip(), re.IGNORECASE) is not None
+
+
 def _is_statscc_mode_detail(detail: Optional[str], mode: str) -> bool:
     """True when a stats.cc detail describes an in-match state for ``mode`` (``Ranked``/``Standard``)."""
     if not detail:
         return False
-    if detail.casefold() == mode.casefold():  # bare "Ranked" / "Standard" between matches
+    if _is_statscc_bare_playlist(detail, mode):
         return True
     # Whole word only: "Picking Operators: Unranked on Coastline" is not a ranked match.
     has_mode_word = re.search(rf"\b{re.escape(mode)}\b", detail, re.IGNORECASE) is not None
@@ -441,8 +450,8 @@ def is_statscc_ranked_detail(detail: Optional[str]) -> bool:
 
 
 def _is_statscc_standard_detail(detail: Optional[str]) -> bool:
-    """Return True if the stats.cc detail indicates a standard match."""
-    return _is_statscc_mode_detail(detail, "Standard")
+    """Return True if the stats.cc detail indicates a non-ranked (Standard or Unranked) match."""
+    return _is_statscc_mode_detail(detail, "Standard") or _is_statscc_mode_detail(detail, "Unranked")
 
 
 def is_statscc_ranked_between_rounds(detail: Optional[str]) -> bool:
@@ -485,7 +494,7 @@ def _is_statscc_detail(detail: Optional[str]) -> bool:
         return True
     if casefold_startswith(detail, _STATSCC_MATCH_PREFIXES):
         return True
-    return _casefold_in(detail, ("Ranked", "Standard"))
+    return _is_statscc_bare_playlist(detail, "Ranked") or _is_statscc_bare_playlist(detail, "Standard")
 
 
 def _is_statscc_warmup(detail: Optional[str]) -> bool:

@@ -6,9 +6,14 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict
+from unittest.mock import MagicMock
 
-from deps.functions_r6_tracker import current_season_rank_from_matches, parse_json_user_info
-from deps.models import UserInformation
+from deps.functions_r6_tracker import (
+    current_season_rank_from_matches,
+    get_user_gaming_session_stats,
+    parse_json_user_info,
+)
+from deps.models import UserFullMatchStats, UserInformation
 
 
 def get_test_data(dataset: int) -> Dict[str, Any]:
@@ -141,6 +146,49 @@ def test_current_season_rank_from_matches_ignores_old_and_rollback_matches():
 def test_current_season_rank_from_matches_ignores_placement_matches():
     """Placement matches report 0 points and "Unknown"; they must not change the rank role"""
     assert current_season_rank_from_matches([_ranked_match(10, 0, "Unknown")], RANK_NOW - timedelta(hours=4)) is None
+
+
+def test_current_season_rank_from_matches_skips_newer_solo_duo_match():
+    """A Solo/Duo match after a Flex one carries no rank; the Flex rank still applies."""
+    matches = [_ranked_match(60, 3120, "EMERALD V"), _ranked_match(10, 0, "Unknown")]
+    assert current_season_rank_from_matches(matches, RANK_NOW - timedelta(hours=4)) == ("Emerald", 3120)
+
+
+def test_session_rank_points_ignore_unrated_solo_duo_matches():
+    """Newest-first session: Solo/Duo rows at either end must not report 0 starting or ending points."""
+    newest_first = [
+        _session_match(10, 0, 0),  # Solo/Duo
+        _session_match(40, 3150, 30),  # Flex
+        _session_match(80, 3120, 20),  # Flex
+        _session_match(120, 0, 0),  # Solo/Duo
+    ]
+    aggregate = get_user_gaming_session_stats("Player", RANK_NOW - timedelta(hours=4), newest_first)
+    assert aggregate is not None
+    assert (aggregate.started_rank_points, aggregate.ended_rank_points, aggregate.match_count) == (3100, 3150, 4)
+
+
+def _session_match(minutes_ago: int, rank_points: int, points_gained: int) -> UserFullMatchStats:
+    match = MagicMock(spec=UserFullMatchStats)
+    match.match_timestamp = RANK_NOW - timedelta(minutes=minutes_ago)
+    match.is_rollback = False
+    match.rank_points = rank_points
+    match.points_gained = points_gained
+    for count in (
+        "has_win",
+        "kill_count",
+        "death_count",
+        "assist_count",
+        "tk_count",
+        "ace_count",
+        "kill_3_count",
+        "kill_4_count",
+        "clutches_win_count",
+        "clutches_loss_count",
+        "first_death_count",
+        "first_kill_count",
+    ):
+        setattr(match, count, 0)
+    return match
 
 
 def test_current_season_rank_from_matches_with_unlabeled_points_is_unknown():

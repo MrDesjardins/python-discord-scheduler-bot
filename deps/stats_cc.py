@@ -16,6 +16,14 @@ from deps.models import UserFullMatchStats
 
 API_ROOT = "https://api.stats.cc/siege/v2"
 
+# Siege split ranked into Ranked Flex (stats.cc slug ``ranked``) and Ranked Solo/Duo (``ranked-solo``),
+# verified live on 2026-12-13. Each playlist has its own match history; both are ranked play and are
+# stored as ``session_type="Ranked"``. Flex is the community's real rank: only its ``ranked_session``
+# and ``ranked_season_records`` feed rank names, points and roles. Solo/Duo matches keep their match
+# stats but carry no rank, like a placement match, so they never move a rank role.
+FLEX_PLAYLIST = "ranked"
+RANKED_PLAYLISTS = (FLEX_PLAYLIST, "ranked-solo")
+
 
 def match_stats_provider() -> str:
     """Return the configured match provider, defaulting to stats.cc."""
@@ -47,14 +55,15 @@ def _display(config: dict, group: str, slug: str) -> str:
     return config[group][slug]["display"]
 
 
+def _parse_time(value: str) -> datetime:
+    """Parse a stats.cc ISO timestamp such as ``2026-12-13T05:22:49.259Z``."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def _current_season_slug(config: dict, now: datetime) -> str:
     """Return the live season slug from its start timestamp, not the JSON key order."""
-    seasons = {
-        k: v
-        for k, v in config["seasons"].items()
-        if datetime.fromisoformat(v["started_at"].replace("Z", "+00:00")) <= now
-    }
-    return max(seasons, key=lambda k: datetime.fromisoformat(seasons[k]["started_at"].replace("Z", "+00:00")))
+    seasons = {k: v for k, v in config["seasons"].items() if _parse_time(v["started_at"]) <= now}
+    return max(seasons, key=lambda k: _parse_time(seasons[k]["started_at"]))
 
 
 def _current_rank_display_and_points(config: dict, profile: dict, season: str) -> tuple[str, int]:
@@ -65,6 +74,8 @@ def _current_rank_display_and_points(config: dict, profile: dict, season: str) -
     ``ranked_season_records`` keeps showing that same player's Champion rank.
     Reading only the normal record therefore assigns Champion to a Legend player
     (verified with ObeyGN on 2026-11-20). Check the Legend record first.
+
+    ``ranked_season_records`` is Ranked Flex; ``ranked_solo_season_records`` is deliberately ignored.
     """
     for records_name in ("legend_season_records", "ranked_season_records"):
         record = (profile.get(records_name) or {}).get(season)
@@ -76,7 +87,7 @@ def _current_rank_display_and_points(config: dict, profile: dict, season: str) -
 def parse_match(match: dict, detail: dict, config: dict, user: UserInfo) -> UserFullMatchStats:
     """Translate a finished ranked match, rejecting incomplete or mismatched records."""
     profile_id = user.r6_tracker_active_id
-    if match["id"] != detail["id"] or match["playlist"] != "ranked" or match["end_reason"] != "finished":
+    if match["id"] != detail["id"] or match["playlist"] not in RANKED_PLAYLISTS or match["end_reason"] != "finished":
         raise StatsCCUnavailable("Match is incomplete, canceled, or mismatched")
     player = match["player_summary"]
     if player["profile_id"] != profile_id:
@@ -99,11 +110,12 @@ def parse_match(match: dict, detail: dict, config: dict, user: UserInfo) -> User
             if normalized == "attacker-fragger":
                 normalized = "attacker-entry-fragger"
             playstyle_rounds[normalized] += 1
-    ended = datetime.fromisoformat(match["ended_at"].replace("Z", "+00:00"))
-    started = datetime.fromisoformat(match["started_at"].replace("Z", "+00:00"))
+    ended = _parse_time(match["ended_at"])
+    started = _parse_time(match["started_at"])
     if ended.tzinfo is None or started.tzinfo is None or ended < started:
         raise StatsCCUnavailable("Invalid match timestamps")
-    rank = match.get("ranked_session") or {}
+    # Solo/Duo has its own ladder (``ranked_solo_session``); only Flex rank is tracked.
+    rank = (match.get("ranked_session") or {}) if match["playlist"] == FLEX_PLAYLIST else {}
     points = rank.get("rank_points", 0) or 0
     delta = rank.get("rank_points_delta", 0) or 0
     kills, deaths, assists = player["kills"], player["deaths"], player["assists"]
@@ -250,21 +262,29 @@ class StatsCCClient:
             result[account] = _current_rank_display_and_points(config, profile, current)
         return result
 
+    def _ranked_history(self, profile_id: str) -> list[dict]:
+        """Recent matches of every ranked playlist, newest first; each playlist has its own history."""
+        history: list[dict] = []
+        for playlist in RANKED_PLAYLISTS:
+            matches = self._get(f"profiles/{profile_id}/matches?playlist={playlist}")
+            if not isinstance(matches, list) or not all(isinstance(match, dict) for match in matches):
+                raise StatsCCUnavailable("Malformed match history")
+            history.extend(matches)
+        return sorted(history, key=lambda match: _parse_time(match["ended_at"]), reverse=True)
+
     def download_matches(self, user: UserInfo) -> list[UserFullMatchStats]:
         """Fetch recent overlay matches. Empty/unsupported accounts must use another source."""
         try:
             profile_id = str(UUID(user.r6_tracker_active_id or ""))
-            history = self._get(f"profiles/{profile_id}/matches?playlist=ranked")
+            history = self._ranked_history(profile_id)
             # Empty is not proof of inactivity: non-overlay users may have no match
             # telemetry at stats.cc even while their Ubisoft profile is up to date.
-            if not isinstance(history, list) or not history:
+            if not history:
                 raise StatsCCUnavailable("No stats.cc match telemetry")
             if self.config is None:
                 self.config = self._get("config")
             result = []
             for match in history[:20]:
-                if not isinstance(match, dict):
-                    raise StatsCCUnavailable("Malformed match history")
                 if match.get("end_reason") != "finished":
                     continue
                 match_id = str(UUID(match["id"]))

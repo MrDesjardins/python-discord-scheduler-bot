@@ -65,6 +65,21 @@ def test_current_season_ranks_returns_legend_and_normal_tiers():
         }
 
 
+def test_ranks_and_peak_use_flex_only_never_solo_duo():
+    """Flex is the community's real rank; a higher Ranked Solo/Duo record must not set the role or peak."""
+    config = {
+        "seasons": {"current": {"started_at": "2026-01-01T00:00:00Z"}},
+        "ranks": {"gold": {"display": "Gold II"}, "emerald": {"display": "Emerald I"}},
+    }
+    profile = {
+        "id": PROFILE_ID,
+        "ranked_season_records": {"current": {"rank": "gold", "rank_points": 2600, "max_rank_points": 2700}},
+        "ranked_solo_season_records": {"current": {"rank": "emerald", "rank_points": 3900, "max_rank_points": 4100}},
+    }
+    with StatsCCClient() as client, patch.object(client, "_get", side_effect=[profile, config]):
+        assert client.setup_profile("Player", "Player") == (PROFILE_ID, "GOLD II", 2700)
+
+
 def test_no_current_season_record_is_unranked_and_same_account_fetched_once():
     profile = {"id": PROFILE_ID, "ranked_season_records": {"old": {"max_rank_points": 4500}}}
     config = {"seasons": {"current": {"started_at": "2026-01-01T00:00:00Z"}}}

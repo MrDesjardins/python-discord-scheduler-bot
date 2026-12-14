@@ -255,6 +255,36 @@ def test_statscc_aggregation_ranked_bare_done_back_to_menu() -> None:
     assert result.count_in_menu == 1
 
 
+def test_all_activities_ranked_playlist_done_back_to_menu() -> None:
+    """Since the ranked split, the handoff is 'Ranked Solo/Duo' / 'Ranked Flex': back to menu must still trigger LFG."""
+    dict_users_activities: dict[int, Union[ActivityTransition, None]] = {
+        1: ActivityTransition("Ranked Solo/Duo", "At the Main Menu"),
+        2: ActivityTransition("Ranked Flex", "Idle - at Main Menu"),
+    }
+    result = get_aggregation_all_activities(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 2
+    assert result.playing_rank == 0
+
+
+def test_all_activities_unranked_done_back_to_menu() -> None:
+    """An Unranked match is not ranked, but finishing one and returning to menu is still ready to play."""
+    dict_users_activities: dict[int, Union[ActivityTransition, None]] = {
+        1: ActivityTransition("Match Ending: Unranked on Coastline", "At the Main Menu"),
+        2: ActivityTransition("At the Main Menu", "In round: Unranked on Coastline"),
+    }
+    result = get_aggregation_all_activities(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 1
+    assert result.playing_rank == 0
+    assert result.playing_standard == 1
+
+
+def test_bare_ranked_playlist_is_statscc_ranked() -> None:
+    assert _is_statscc_detail("Ranked Solo/Duo") is True
+    assert is_statscc_ranked_detail("Ranked Flex") is True
+    assert is_statscc_ranked_detail("Ranked Solo/Duo on Border") is False  # between rounds, has its own check
+    assert is_statscc_ranked_detail("Unranked") is False
+
+
 def test_statscc_aggregation_standard_done_back_to_menu() -> None:
     """Standard match done, back to menu"""
     dict_users_activities: dict[int, ActivityTransition] = {1: ActivityTransition("Standard", "At the Main Menu")}

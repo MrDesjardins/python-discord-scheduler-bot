@@ -1,5 +1,6 @@
 """Recorded API contract and failure behavior for the experimental provider."""
 
+import copy
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,12 +94,12 @@ def test_shared_match_details_are_fetched_once(recorded, user):
         patch.object(
             client,
             "_get",
-            side_effect=[[recorded["match"]], recorded["config"], recorded["detail"], [recorded["match"]]],
+            side_effect=[[recorded["match"]], [], recorded["config"], recorded["detail"], [recorded["match"]], []],
         ) as get,
     ):
         assert len(client.download_matches(user)) == 1
         assert len(client.download_matches(user)) == 1
-        assert get.call_count == 4
+        assert get.call_count == 6
 
 
 def test_http_block_has_no_retry():
@@ -114,9 +115,54 @@ def test_http_block_has_no_retry():
 def test_download_translates_recorded_responses(recorded, user):
     with (
         StatsCCClient() as client,
-        patch.object(client, "_get", side_effect=[[recorded["match"]], recorded["config"], recorded["detail"]]),
+        patch.object(client, "_get", side_effect=[[recorded["match"]], [], recorded["config"], recorded["detail"]]),
     ):
         assert len(client.download_matches(user)) == 1
+
+
+def _as_solo_duo(match: dict, match_id: str, ended_at: str) -> dict:
+    """Shape a recorded Ranked Flex match like a Ranked Solo/Duo one (live API shape, 2026-12-13)."""
+    solo = copy.deepcopy(match)
+    solo["playlist"] = "ranked-solo"
+    solo["ranked_solo_session"] = solo.pop("ranked_session")
+    solo["id"] = match_id
+    solo["ended_at"] = ended_at
+    return solo
+
+
+def test_solo_duo_match_keeps_stats_but_carries_no_rank(recorded, user):
+    """Flex is the tracked rank: a Solo/Duo row looks like a placement match so it never moves a rank role."""
+    solo = _as_solo_duo(recorded["match"], recorded["match"]["id"], recorded["match"]["ended_at"])
+    match = parse_match(solo, recorded["detail"], recorded["config"], user)
+    assert match.session_type == "Ranked"
+    assert (match.kill_count, match.has_win) == (1, True)
+    assert (match.rank_name, match.rank_points, match.points_gained, match.rank_previous) == ("Unknown", 0, 0, 0)
+
+
+def test_unranked_playlist_is_rejected(recorded, user):
+    recorded["match"]["playlist"] = "unranked"
+    with pytest.raises(StatsCCUnavailable):
+        parse_match(recorded["match"], recorded["detail"], recorded["config"], user)
+
+
+def test_download_merges_flex_and_solo_duo_newest_first(recorded, user):
+    """Solo/Duo has its own history endpoint; a Solo/Duo-only evening must still be collected."""
+    flex = recorded["match"]
+    solo_id = "11111111-2222-4333-8444-555555555555"
+    solo = _as_solo_duo(flex, solo_id, "2026-11-03T06:21:52.376Z")
+    solo_detail = {**recorded["detail"], "id": solo_id}
+    with (
+        StatsCCClient() as client,
+        patch.object(
+            client, "_get", side_effect=[[flex], [solo], recorded["config"], solo_detail, recorded["detail"]]
+        ) as get,
+    ):
+        matches = client.download_matches(user)
+    assert [m.match_uuid for m in matches] == [solo_id, flex["id"]]
+    playlists = [c.args[0] for c in get.call_args_list[:2]]
+    assert playlists == [
+        f"profiles/{flex['player_summary']['profile_id']}/matches?playlist={p}" for p in ("ranked", "ranked-solo")
+    ]
 
 
 def test_opt_in_uses_statscc_without_opening_browser(recorded, user, monkeypatch):
