@@ -35,6 +35,11 @@ def test_infer_map_name_from_stats_cc_details():
     assert infer_map_name("Ranked Flex on Kafe Dostoyevsky") == "Kafe Dostoyevsky"
     assert infer_map_name("Ranked Solo/Duo") is None
     assert infer_map_name("Picking Operators: Unranked on Coastline") is None
+    # stats.cc without a playlist (since 2026-12-13): only a known map counts
+    assert infer_map_name("Match Ending: Kanal") == "Kanal"
+    assert infer_map_name("Nighthaven Labs") == "Nighthaven Labs"
+    assert infer_map_name("Prep Phase: Quick Match") is None
+    assert infer_map_name("At the Main Menu") is None
     assert infer_map_name("Casual on Villa") is None
     assert infer_map_name(None) is None
 
@@ -50,9 +55,7 @@ def test_market_copy_contains_match_context_and_binary_instruction():
     )
 
     assert title == "2026-08-13 20:30 UTC · Villa - Alice, Bob"
-    assert build_market_title(started_at, None, ["Alice", "Bob"]) == (
-        "2026-08-13 20:30 UTC · Alice, Bob"
-    )
+    assert build_market_title(started_at, None, ["Alice", "Bob"]) == ("2026-08-13 20:30 UTC · Alice, Bob")
     assert "Squad: Alice, Bob" in description
     assert "Map: Villa" in description
     assert "Vote Yes" in description

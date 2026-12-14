@@ -6,6 +6,7 @@ name is reduced to a slug first.
 """
 
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,16 @@ def map_slug(map_name: str) -> str:
     ascii_name = unicodedata.normalize("NFKD", map_name).encode("ascii", "ignore").decode("ascii")
     slug = "".join(ch for ch in ascii_name.lower() if ch.isalnum())
     return _SLUG_ALIASES.get(slug, slug)
+
+
+@lru_cache(maxsize=1)
+def _known_map_slugs() -> frozenset[str]:
+    return frozenset(path.stem for path in MAPS_DIR.glob("*.jpg"))
+
+
+def is_known_map(name: Optional[str]) -> bool:
+    """True when ``name`` is a Siege map the bot has artwork for (``"Nighthaven Labs"``, ``"Kafe Dostoyevsky"``)."""
+    return bool(name) and map_slug(name or "") in _known_map_slugs()
 
 
 def load_map_image(map_name: Optional[str]) -> Optional[Image.Image]:

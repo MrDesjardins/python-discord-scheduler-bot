@@ -15,6 +15,7 @@ from deps.siege import (
     get_aggregation_all_activities,
     is_statscc_ranked_between_rounds,
     is_statscc_ranked_detail,
+    is_statscc_ranked_match_start,
     _is_statscc_detail,
     parse_statscc_ranked_match_ending,
     parse_statscc_ranked_score_from_activity,
@@ -286,7 +287,8 @@ def test_all_activities_match_without_playlist_done_back_to_menu() -> None:
     }
     result = get_aggregation_all_activities(dict_users_activities)
     assert result.done_match_waiting_in_menu == 1
-    assert (result.playing_rank, result.playing_standard) == (0, 1)
+    # An unnamed playlist on a known map is treated as ranked (Flex and Solo/Duo are ranked)
+    assert (result.playing_rank, result.playing_standard) == (1, 0)
 
 
 def test_native_unranked_match_done_back_to_menu() -> None:
@@ -631,6 +633,50 @@ def test_parse_statscc_ranked_score_split_ranked_playlists() -> None:
     assert r is not None
     assert r.map_name == "Kafe Dostoyevsky"
     assert r.is_match_complete is True
+
+
+# Prod log 2026-12-14 04:02-04:18 UTC: stats.cc named no playlist. Only the transition out of
+# the queue (None) into "Picking Operators" is a new match; each later round starts from the bare map.
+_UNNAMED_PLAYLIST_SESSION = [
+    ("Prep Phase: Coastline", "In round: Coastline"),
+    ("In round: Coastline", "Match Ending: Coastline"),
+    ("Match Ending: Coastline", "Coastline"),
+    ("Coastline", "Picking Operators: Coastline"),
+    ("Picking Operators: Coastline", "Banning Operators: Coastline"),
+    ("Match Ending: Coastline", "At the Main Menu"),
+    ("At the Main Menu", "In Queue"),
+    ("In Queue", None),
+    (None, "Picking Operators: Nighthaven Labs"),
+    ("Picking Operators: Nighthaven Labs", "Banning Operators: Nighthaven Labs"),
+    ("Match Ending: Nighthaven Labs", "Nighthaven Labs"),
+    ("Nighthaven Labs", "Picking Operators: Nighthaven Labs"),
+]
+
+
+def test_unnamed_playlist_session_starts_one_ranked_match() -> None:
+    starts = [after for before, after in _UNNAMED_PLAYLIST_SESSION if is_statscc_ranked_match_start(before, after)]
+    assert starts == ["Picking Operators: Nighthaven Labs"]
+
+
+def test_unnamed_playlist_match_is_ranked_but_other_playlists_are_not() -> None:
+    assert is_statscc_ranked_detail("Match Ending: Kafe Dostoyevsky") is True
+    assert is_statscc_ranked_between_rounds("Nighthaven Labs") is True
+    assert is_statscc_ranked_detail("Prep Phase: Quick Match") is False
+    assert is_statscc_ranked_between_rounds("Quick Match") is False
+    assert is_statscc_ranked_between_rounds("At the Main Menu") is False
+    assert is_statscc_ranked_between_rounds("Unranked on Coastline") is False
+
+
+def test_parse_statscc_ranked_score_unnamed_playlist() -> None:
+    match_end = _make_activity("stats.cc", "Match Ending: Lair", state="Losing: 1 - 4")
+    r = parse_statscc_ranked_score_from_activity(match_end)
+    assert r is not None
+    assert (r.won, r.our_score, r.their_score, r.map_name, r.is_match_complete) == (False, 1, 4, "Lair", True)
+
+    between_rounds = _make_activity("stats.cc", "Nighthaven Labs", state="Winning: 3 - 1")
+    r = parse_statscc_ranked_score_from_activity(between_rounds)
+    assert r is not None
+    assert (r.map_name, r.is_match_complete) == ("Nighthaven Labs", False)
 
 
 def test_parse_statscc_ranked_score_ignores_unranked() -> None:

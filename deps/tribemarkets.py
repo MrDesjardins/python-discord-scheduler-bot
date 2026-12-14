@@ -23,6 +23,7 @@ from urllib.parse import quote
 import httpx
 
 from deps.log import print_error_log, print_log, print_warning_log
+from deps.map_images import is_known_map
 
 
 DEFAULT_API_URL = "https://tribemarkets.com/v1"
@@ -123,10 +124,26 @@ def score_reached_close_threshold(our_score: int, their_score: int, *, threshold
 _STATSCC_RANKED_MAP_RE = re.compile(r"\branked\b[^:]*?\son\s+(?P<map>.+?)\s*$", re.IGNORECASE)
 
 
+# Since 2026-12-13 (prod log) stats.cc often names no playlist: "Match Ending: Kanal", or just "Kanal"
+# between rounds. Such a match is treated as ranked (decided 2026-12-14: Flex and Solo/Duo are ranked).
+_STATSCC_PHASE_PREFIX_RE = re.compile(
+    r"^(?:Picking Operators|Banning Operators|Prep Phase|In round|Match Ending):\s*", re.IGNORECASE
+)
+
+
 def infer_map_name(details: str | None) -> str | None:
     """Extract the map from a ranked stats.cc detail, whatever the ranked playlist name."""
     match = _STATSCC_RANKED_MAP_RE.search(details or "")
-    return match.group("map") if match else None
+    return match.group("map") if match else unnamed_playlist_map(details)
+
+
+def unnamed_playlist_map(details: str | None) -> str | None:
+    """The map of a stats.cc detail that names no playlist (``Match Ending: Kanal``, ``Kanal``), else None.
+
+    Only a known map counts, so ``Quick Match`` or ``Unranked on Coastline`` are never mistaken for one.
+    """
+    remainder = _STATSCC_PHASE_PREFIX_RE.sub("", (details or "").strip(), count=1)
+    return remainder if is_known_map(remainder) else None
 
 
 def build_market_title(

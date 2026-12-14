@@ -9,7 +9,7 @@ import discord
 from deps.models import ActivityTransition, SiegeActivityAggregation
 from deps.mybot import MyBot
 from deps.log import print_log
-from deps.tribemarkets import infer_map_name
+from deps.tribemarkets import infer_map_name, unnamed_playlist_map
 
 NO_RANK_ROLE = "Unranked"
 
@@ -446,8 +446,14 @@ def _is_statscc_mode_detail(detail: Optional[str], mode: str) -> bool:
 
 
 def is_statscc_ranked_detail(detail: Optional[str]) -> bool:
-    """Return True if the stats.cc detail indicates a ranked match."""
-    return _is_statscc_mode_detail(detail, "Ranked")
+    """Return True if the stats.cc detail indicates a ranked match.
+
+    A match phase on a known map with no playlist (``Match Ending: Kanal``) counts as ranked:
+    stats.cc often drops the playlist since 2026-12-13.
+    """
+    if _is_statscc_mode_detail(detail, "Ranked"):
+        return True
+    return casefold_startswith(detail, _STATSCC_MATCH_PREFIXES) and unnamed_playlist_map(detail) is not None
 
 
 def _is_statscc_standard_detail(detail: Optional[str]) -> bool:
@@ -457,10 +463,15 @@ def _is_statscc_standard_detail(detail: Optional[str]) -> bool:
 
 def is_statscc_ranked_between_rounds(detail: Optional[str]) -> bool:
     """True for the bare between-rounds detail ``Ranked on <map>``, ``Ranked Flex on <map>``
-    or ``Ranked Solo/Duo on <map>``. A bare playlist without a map (``Ranked Solo/Duo``) is
-    the match handoff, not a round of the current match.
+    or ``Ranked Solo/Duo on <map>``, and the bare map (``Nighthaven Labs``) when stats.cc names
+    no playlist. A bare playlist without a map (``Ranked Solo/Duo``) is the match handoff, not a
+    round of the current match.
     """
-    return casefold_startswith(detail, ("Ranked",)) and infer_map_name(detail) is not None
+    if casefold_startswith(detail, _STATSCC_MATCH_PREFIXES):
+        return False
+    if casefold_startswith(detail, ("Ranked",)) and infer_map_name(detail) is not None:
+        return True
+    return unnamed_playlist_map(detail) is not None
 
 
 def _is_statscc_ranked_in_progress_detail(detail: Optional[str]) -> bool:
@@ -482,8 +493,10 @@ def is_statscc_ranked_match_start(before: Optional[str], after: Optional[str]) -
     <map>`` or ``Match Ending:`` is the next round of the match already being
     tracked, never a new match.
     """
-    return casefold_startswith(after, ("Picking Operators: Ranked",)) and not _is_statscc_ranked_in_progress_detail(
-        before
+    return (
+        casefold_startswith(after, ("Picking Operators:",))
+        and is_statscc_ranked_detail(after)
+        and not _is_statscc_ranked_in_progress_detail(before)
     )
 
 
