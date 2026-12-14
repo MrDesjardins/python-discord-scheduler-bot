@@ -10,16 +10,13 @@ from deps.functions_stats import (
 )
 
 
-def test_available_daily_stats_numbers_skips_stats_stats_cc_cannot_produce(monkeypatch):
-    """17 would duplicate 18 and 23 has no stats.cc source, so both leave the rotation."""
-    monkeypatch.delenv("MATCH_STATS_PROVIDER", raising=False)
+def test_available_daily_stats_numbers_skips_retired_stats_and_keeps_the_last_one():
+    """17 and 23 have no stats.cc source; 27 (time with partners) is still posted."""
     numbers = available_daily_stats_numbers()
-    assert numbers == [number for number in range(27) if number not in (17, 23)]
-
-
-def test_available_daily_stats_numbers_keeps_everything_under_tracker(monkeypatch):
-    monkeypatch.setenv("MATCH_STATS_PROVIDER", "tracker")
-    assert available_daily_stats_numbers() == list(range(27))
+    assert 17 not in numbers
+    assert 23 not in numbers
+    assert numbers[-1] == 27
+    assert len(numbers) == 26
 
 
 def test_fit_code_block_message_short_message_unchanged():

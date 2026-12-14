@@ -20,6 +20,7 @@ from typing import Iterable, Union, List
 from deps.analytic_constants import (
     SELECT_USER_FULL_MATCH_INFO,
     SELECT_USER_FULL_STATS_INFO,
+    STATS_CC_ONLY_SINCE,
 )
 from deps.analytic_models import UserMapStats
 from deps.data_access_data_class import UserInfo
@@ -822,7 +823,8 @@ def recompute_user_full_stats_info_from_matches(
     polled (it returned zeroed playstyle/round counters for most accounts). Other
     features still read ``user_full_stats_info`` -- the match-start GIF, custom-match
     team balancing, ``/userinfo``, and the AI catalog -- so the snapshot is rebuilt
-    from ``user_full_match_info`` plus ``user_match_playstyle_rounds``.
+    from ``user_full_match_info`` plus ``user_match_playstyle_rounds``. Only match rows
+    from STATS_CC_ONLY_SINCE on are used, since older ones can be tracker.gg data.
 
     Match rows only cover what was collected (stats.cc telemetry is ranked-only), so
     the counters are "collected" rather than lifetime. Fields stats.cc does not expose
@@ -833,7 +835,7 @@ def recompute_user_full_stats_info_from_matches(
     cursor = database_manager.get_cursor()
 
     def totals(ranked_only: bool) -> tuple[int, ...]:
-        where = "user_id = :user_id AND is_rollback = 0"
+        where = "user_id = :user_id AND is_rollback = 0 AND match_timestamp >= :stats_cc_since"
         if ranked_only:
             where += " AND LOWER(session_type) = 'ranked'"
         return cursor.execute(
@@ -853,7 +855,7 @@ def recompute_user_full_stats_info_from_matches(
             FROM user_full_match_info
             WHERE {where}
             """,
-            {"user_id": user_info.id},
+            {"user_id": user_info.id, "stats_cc_since": STATS_CC_ONLY_SINCE},
         ).fetchone()
 
     matches, won, lost, abandoned, seconds, kills, deaths, headshots, assists, team_kills, rounds = totals(False)
@@ -863,12 +865,16 @@ def recompute_user_full_stats_info_from_matches(
     playstyle_totals = dict(
         cursor.execute(
             """
-            SELECT playstyle_key, SUM(rounds_played)
-            FROM user_match_playstyle_rounds
-            WHERE user_id = ?
-            GROUP BY playstyle_key
+            SELECT playstyle.playstyle_key, SUM(playstyle.rounds_played)
+            FROM user_match_playstyle_rounds AS playstyle
+            JOIN user_full_match_info AS collected
+                ON collected.match_uuid = playstyle.match_uuid AND collected.user_id = playstyle.user_id
+            WHERE playstyle.user_id = :user_id
+                AND collected.is_rollback = 0
+                AND collected.match_timestamp >= :stats_cc_since
+            GROUP BY playstyle.playstyle_key
             """,
-            (user_info.id,),
+            {"user_id": user_info.id, "stats_cc_since": STATS_CC_ONLY_SINCE},
         ).fetchall()
     )
 
@@ -908,3 +914,26 @@ def recompute_user_full_stats_info_from_matches(
         f"recompute_user_full_stats_info_from_matches: Rebuilt stats for {user_info.display_name} "
         f"from {matches} collected match(es)"
     )
+
+
+def recompute_all_user_full_stats_info_from_matches() -> None:
+    """Rebuild every stored ``user_full_stats_info`` snapshot from stats.cc match data.
+
+    A snapshot is otherwise rebuilt only when new matches are fetched for its user, so
+    players without a recent stats.cc match kept tracker.gg lifetime totals. Each
+    snapshot keeps its stored account id.
+    """
+    rows = (
+        database_manager.get_cursor()
+        .execute(
+            """
+            SELECT user_info.id, user_info.display_name, user_full_stats_info.r6_tracker_user_uuid
+            FROM user_full_stats_info
+            JOIN user_info ON user_info.id = user_full_stats_info.user_id
+            """
+        )
+        .fetchall()
+    )
+    for user_id, display_name, r6_tracker_user_uuid in rows:
+        user_info = UserInfo(user_id, display_name, None, None, None, "UTC", 0)
+        recompute_user_full_stats_info_from_matches(user_info, r6_tracker_user_uuid)

@@ -17,6 +17,10 @@ import deps.log
 
 DELAY_SECOND = 5  # Delay to avoid rate limiting
 
+# stats.cc replaced tracker.gg as the match provider; these live tracker.gg requests
+# are not exercised anymore and can hang behind its Cloudflare challenges.
+pytestmark = pytest.mark.skip(reason="tracker.gg is no longer used; stats.cc is the provider")
+
 
 @contextmanager
 def browser_context_or_skip(*args):

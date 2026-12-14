@@ -27,6 +27,7 @@ from deps.analytic_data_access import (
     get_active_user_info,
     insert_if_nonexistant_full_match_info,
     insert_if_nonexistant_full_user_info,
+    recompute_all_user_full_stats_info_from_matches,
     recompute_user_full_stats_info_from_matches,
 )
 from deps.data_access_data_class import UserInfo
@@ -1598,15 +1599,14 @@ async def persist_user_full_information_cross_guilds(from_time: datetime, to_tim
     """
 
     if stats_cc_is_primary():
-        # stats.cc is the match provider, so the profile snapshot is rebuilt from
-        # collected match rows (see recompute_user_full_stats_info_from_matches).
-        # Do not open the Tracker browser for a profile endpoint that returns zeroed
-        # playstyle/round counters, and do not fetch Tracker operator aggregates that
-        # only exist as a fallback for the stats.cc playstyle rounds.
+        # stats.cc is the match provider: never open the Tracker browser. Rebuild every
+        # snapshot from stats.cc match data instead, so players without a recent match
+        # do not keep tracker.gg lifetime totals.
         print_log(
             "persist_user_full_information_cross_guilds: Skipping Tracker profile/operator refresh; "
-            "stats.cc is primary"
+            "rebuilding every snapshot from stats.cc match data"
         )
+        recompute_all_user_full_stats_info_from_matches()
         return
 
     # Get the list of user who were active between the time

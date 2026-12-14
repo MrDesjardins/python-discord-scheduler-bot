@@ -3,27 +3,33 @@
 The default match-history provider is now stats.cc. Set `MATCH_STATS_PROVIDER=tracker`
 to temporarily opt out and use Tracker for match history.
 
-stats.cc per-round operator classifications are also persisted and used for the
-breacher and entry-fragger leaderboards. This removes those leaderboards' dependency
-on Tracker's unreliable profile playstyle counters. The exact Tracker playstyle
-values are not available from stats.cc, so these leaderboards use the corresponding
-stats.cc playstyle rounds.
-
-The existing daily profile snapshot still runs for unrelated legacy metrics while
-those metrics are migrated to match telemetry. This prevents unrelated leaderboards
-from becoming stale during the provider migration.
+stats.cc per-round operator classifications are also persisted and are the only
+source of the breacher and entry-fragger leaderboards.
 
 ## Daily stats under stats.cc
 
-When stats.cc is the provider, the daily Tracker profile/operator refresh is skipped
-and `user_full_stats_info` is rebuilt from the collected match rows
-(`recompute_user_full_stats_info_from_matches`). This keeps every consumer of that
-snapshot working without Tracker: the match-start GIF, custom-match team balancing,
-`/userinfo`, and the AI catalog.
+Match rows carry no provider marker, and tracker.gg fallback was removed on
+2026-11-22. Everything below therefore uses only match rows from
+`STATS_CC_ONLY_SINCE` (2026-11-23, in `deps/analytic_constants.py`) on; older rows
+can be tracker.gg data.
 
-Because stats.cc telemetry is ranked-only, the rebuilt counters are "collected"
-rather than lifetime, and the daily labels say so. Two daily stats are removed from
-the rotation under stats.cc:
+When stats.cc is the provider, Tracker is never called. `user_full_stats_info` is
+rebuilt from the stats.cc match rows (`recompute_user_full_stats_info_from_matches`)
+when a user's matches are fetched, and the daily profile task rebuilds every stored
+snapshot (`recompute_all_user_full_stats_info_from_matches`), so players without a
+recent match do not keep tracker.gg lifetime totals. This keeps every consumer of that
+snapshot (the match-start GIF, custom-match team balancing, `/userinfo`, and the AI
+catalog) on stats.cc data. A player with no stats.cc match has a zeroed snapshot.
+
+The daily leaderboards do not read that snapshot. They aggregate the stats.cc ranked,
+non-rollback match rows (`user_full_match_info`) and the stats.cc playstyle rounds
+(`user_match_playstyle_rounds`) directly. Win rate, kills per match and team-kill
+rate need at least 10 matches. `operator_stats` (tracker.gg) is never read; mixing
+tracker.gg lifetime totals with collected counts once put a lifetime total at the
+top of the entry-fragger list.
+
+Because stats.cc telemetry is ranked-only, the leaderboards say "collected" rather
+than lifetime. Two daily stats are retired from the rotation:
 
 - **17 (all-mode match count)** would duplicate **18 (ranked match count)**.
 - **23 (wallbangs)** has no stats.cc source at all.
@@ -31,7 +37,6 @@ the rotation under stats.cc:
 Fields stats.cc does not expose (wallbangs, damage, headshots missed,
 attacker/defender round wins, arcade and quick-match splits) are written as 0 rather
 than carrying stale Tracker values.
-
 
 The client uses `https://api.stats.cc/siege/v2/profiles/{ubisoft-profile-id}/matches?playlist=ranked`,
 `/matches/{match-id}`, and `/config`. These are undocumented website endpoints,

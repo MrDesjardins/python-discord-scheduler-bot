@@ -16,6 +16,10 @@ Constants:
 - SELECT_USER_FULL_STATS_INFO: SQL field selector for user_full_stats_info table
 """
 
+# Match rows carry no provider marker. tracker.gg fallback was removed on 2026-11-22,
+# so rows from this day on come only from stats.cc; older ones can be tracker.gg data.
+STATS_CC_ONLY_SINCE = "2026-11-23"
+
 KEY_USER_FULL_MATCH_INFO = "user_full_match_info"
 KEY_USER_FULL_STATS_INFO = "user_full_stats_info"
 KEY_USER_INFO = "user_info"

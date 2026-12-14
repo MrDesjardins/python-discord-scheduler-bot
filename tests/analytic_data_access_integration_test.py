@@ -9,7 +9,13 @@ import pytest
 from deps.analytic_functions import compute_users_weights
 from deps.data_access_data_class import UserInfo
 from deps.analytic_data_access import (
+    data_access_fetch_attacker_fragger_count,
+    data_access_fetch_time_played_siege,
     data_access_fetch_top_breacher,
+    data_access_fetch_top_kill_per_match_rank,
+    data_access_fetch_top_ranked_matches_played,
+    data_access_fetch_top_team_kill,
+    data_access_fetch_top_win_rateranked_matches_played,
     data_access_fetch_tk_count_by_user,
     data_access_fetch_user_full_match_info,
     data_access_fetch_user_full_user_info,
@@ -19,6 +25,7 @@ from deps.analytic_data_access import (
     insert_if_nonexistant_full_match_info,
     insert_if_nonexistant_full_user_info,
     insert_user_activity,
+    recompute_all_user_full_stats_info_from_matches,
     recompute_user_full_stats_info_from_matches,
     upsert_user_info,
 )
@@ -34,6 +41,7 @@ from deps.operator_stats_data_access import upsert_operator_stats
 from deps.stats_cc_playstyle_data_access import upsert_stats_cc_playstyle_rounds
 
 fake_date = datetime(2024, 11, 1, 12, 30, 0, tzinfo=timezone.utc)
+stats_cc_date = datetime(2026, 12, 1, 12, 30, 0, tzinfo=timezone.utc)  # After STATS_CC_ONLY_SINCE
 CHANNEL1_ID = 100
 CHANNEL2_ID = 200
 GUILD_ID = 1000
@@ -362,19 +370,29 @@ def test_update_does_not_copy_counters_to_a_new_active_account(mock_log):
     assert result.time_played_seconds == 0
 
 
-def _match_for_recompute(match_uuid: str, has_win: bool, kills: int, deaths: int, tk: int, rounds: int):
+def _match_for_recompute(
+    match_uuid: str,
+    has_win: bool,
+    kills: int,
+    deaths: int,
+    tk: int,
+    rounds: int,
+    session_type: str = "Ranked",
+    is_rollback: bool = False,
+    match_timestamp: datetime = stats_cc_date,
+):
     return UserFullMatchStats(
         id=None,
         user_id=1,
         match_uuid=match_uuid,
-        match_timestamp=fake_date,
+        match_timestamp=match_timestamp,
         match_duration_ms=1_800_000,
         data_center="US East",
-        session_type="Ranked",
+        session_type=session_type,
         map_name="Villa",
         is_surrender=False,
         is_forfeit=False,
-        is_rollback=False,
+        is_rollback=is_rollback,
         r6_tracker_user_uuid="uuid-recompute",
         ubisoft_username="ubi",
         operators="Ace",
@@ -421,15 +439,17 @@ def _match_for_recompute(match_uuid: str, has_win: bool, kills: int, deaths: int
 
 
 def test_recompute_user_full_stats_info_from_matches():
-    """The profile snapshot is rebuilt from collected match + playstyle rows."""
+    """The profile snapshot is rebuilt from stats.cc-era match + playstyle rows only."""
     user_info = UserInfo(1, "Rebuilt", None, "ubi", "uuid-recompute", "UTC", 0)
     matches = [
         _match_for_recompute("m1", True, 10, 5, 1, 5),
         _match_for_recompute("m2", False, 4, 6, 1, 4),
+        _match_for_recompute("tracker-era", True, 30, 0, 5, 5, match_timestamp=fake_date),
     ]
     insert_if_nonexistant_full_match_info(user_info, matches)
     upsert_stats_cc_playstyle_rounds(
         [
+            SimpleNamespace(match_uuid="tracker-era", user_id=1, playstyle_rounds={"attacker-breacher": 9}),
             SimpleNamespace(match_uuid="m1", user_id=1, playstyle_rounds={"attacker-breacher": 2}),
             SimpleNamespace(
                 match_uuid="m2",
@@ -464,11 +484,31 @@ def test_recompute_user_full_stats_info_from_matches():
     assert result.total_damage == 0
 
 
+def test_recompute_all_replaces_stale_tracker_snapshots():
+    """A snapshot whose user has no stats.cc match loses its tracker.gg totals but keeps its account id."""
+    data_1, _ = get_user_full_info_test_data()
+    user_info = UserInfo(1, "Stale", None, "ubi", None, "UTC", 0)
+    upsert_user_info(user_info.id, user_info.display_name, None, "ubi", None, "UTC", 0)
+    tracker_snapshot = parse_json_user_info(user_info.id, data_1)
+    tracker_snapshot.r6_tracker_user_uuid = "uuid-stale"
+    tracker_snapshot.attacked_fragger_count = 1603
+    insert_if_nonexistant_full_user_info(user_info, tracker_snapshot)
+    assert data_access_fetch_user_full_user_info(user_info.id).total_matches_played > 0
+
+    recompute_all_user_full_stats_info_from_matches()
+
+    result = data_access_fetch_user_full_user_info(user_info.id)
+    assert result is not None
+    assert result.r6_tracker_user_uuid == "uuid-stale"
+    assert result.total_matches_played == 0
+    assert result.attacked_fragger_count == 0
+
+
 @patch.object(analytic_data_access, analytic_data_access.print_log.__name__)
-def test_top_breacher_falls_back_to_breach_operator_rounds_and_skips_zeros(mock_log):
+def test_playstyle_leaderboards_use_only_stats_cc_rounds(mock_log):
     """
-    A profile with the playstyle counter is ranked by it. When tracker.gg omits the
-    counter, breach operator rounds are used. Users with neither are left out.
+    tracker.gg lifetime playstyle counters and operator aggregates are ignored, so a
+    user with only those is left out instead of outranking the stats.cc rounds.
     """
     mock_log.side_effect = None
     recently = datetime.now(timezone.utc)
@@ -476,7 +516,7 @@ def test_top_breacher_falls_back_to_breach_operator_rounds_and_skips_zeros(mock_
     data_1, _ = get_user_full_info_test_data()
 
     users = []
-    for user_id, name in ((1, "Tracked"), (2, "OperatorOnly"), (3, "Nothing")):
+    for user_id, name in ((1, "Tracked"), (2, "OperatorOnly"), (3, "StatsCC")):
         upsert_user_info(user_id, name, None, None, None, "US/Eastern", 0)
         insert_user_activity(user_id, name, CHANNEL1_ID, GUILD_ID, EVENT_CONNECT, recently)
         users.append(UserInfo(user_id, name, None, None, None, "US/Eastern", 0))
@@ -484,46 +524,89 @@ def test_top_breacher_falls_back_to_breach_operator_rounds_and_skips_zeros(mock_
     tracked = parse_json_user_info(1, data_1)
     tracked.r6_tracker_user_uuid = "uuid-tracked"
     tracked.attacked_breacher_count = 500
+    tracked.attacked_fragger_count = 1603
     insert_if_nonexistant_full_user_info(users[0], tracked)
 
-    operator_only = parse_json_user_info(2, data_1)
-    operator_only.r6_tracker_user_uuid = "uuid-operator"
-    operator_only.attacked_breacher_count = 0
-    insert_if_nonexistant_full_user_info(users[1], operator_only)
-    upsert_operator_stats(
+    operator_row = {
+        "user_id": 2,
+        "session_type": "ranked",
+        "side": "attacker",
+        "gamemode": "pvp_ranked",
+        "matches_played": 10,
+        "matches_won": 6,
+        "matches_lost": 4,
+        "win_percentage": 60.0,
+        "time_played": 7200,
+        "rounds_played": 40,
+        "rounds_won": 25,
+        "rounds_lost": 15,
+        "round_win_pct": 62.5,
+        "kills": 20,
+        "deaths": 10,
+        "kd_ratio": 2.0,
+        "kills_per_game": 2.0,
+        "kills_per_round": 0.5,
+    }
+    upsert_operator_stats([{**operator_row, "operator_name": "thermite"}, {**operator_row, "operator_name": "ash"}])
+
+    upsert_stats_cc_playstyle_rounds(
         [
-            {
-                "user_id": 2,
-                "operator_name": "thermite",
-                "session_type": "ranked",
-                "side": "attacker",
-                "gamemode": "pvp_ranked",
-                "matches_played": 10,
-                "matches_won": 6,
-                "matches_lost": 4,
-                "win_percentage": 60.0,
-                "time_played": 7200,
-                "rounds_played": 40,
-                "rounds_won": 25,
-                "rounds_lost": 15,
-                "round_win_pct": 62.5,
-                "kills": 20,
-                "deaths": 10,
-                "kd_ratio": 2.0,
-                "kills_per_game": 2.0,
-                "kills_per_round": 0.5,
-            }
+            SimpleNamespace(
+                match_uuid="statscc-match",
+                user_id=3,
+                playstyle_rounds={"attacker-breacher": 7, "attacker-entry-fragger": 3},
+            )
         ]
     )
 
-    nothing = parse_json_user_info(3, data_1)
-    nothing.r6_tracker_user_uuid = "uuid-nothing"
-    nothing.attacked_breacher_count = 0
-    insert_if_nonexistant_full_user_info(users[2], nothing)
+    assert data_access_fetch_top_breacher(from_date, 10) == [("StatsCC", 7)]
+    assert data_access_fetch_attacker_fragger_count(from_date, 10) == [("StatsCC", 3)]
 
-    result = data_access_fetch_top_breacher(from_date, 10)
 
-    assert result == [("Tracked", 500), ("OperatorOnly", 40)]
+@patch.object(analytic_data_access, analytic_data_access.print_log.__name__)
+def test_match_leaderboards_aggregate_collected_ranked_matches_not_the_snapshot(mock_log):
+    """
+    A stale tracker.gg snapshot is ignored; only collected ranked, non-rollback
+    matches count.
+    """
+    mock_log.side_effect = None
+    recently = datetime.now(timezone.utc)
+    from_date = recently.date() - timedelta(days=30)
+    data_1, _ = get_user_full_info_test_data()
+    user_info = UserInfo(1, "Collected", None, "ubi", "uuid-recompute", "UTC", 0)
+    upsert_user_info(user_info.id, user_info.display_name, None, "ubi", None, "UTC", 0)
+    insert_user_activity(user_info.id, user_info.display_name, CHANNEL1_ID, GUILD_ID, EVENT_CONNECT, recently)
+
+    stale_snapshot = parse_json_user_info(user_info.id, data_1)
+    stale_snapshot.r6_tracker_user_uuid = "uuid-recompute"
+    insert_if_nonexistant_full_user_info(user_info, stale_snapshot)
+
+    wins = [_match_for_recompute(f"win{i}", True, 10, 5, 1, 5) for i in range(5)]
+    losses = [_match_for_recompute(f"loss{i}", False, 4, 6, 1, 4) for i in range(5)]
+    insert_if_nonexistant_full_match_info(
+        user_info,
+        wins
+        + losses
+        + [
+            _match_for_recompute("unranked", True, 30, 0, 5, 5, session_type="Standard"),
+            _match_for_recompute("rollback", True, 30, 0, 5, 5, is_rollback=True),
+            _match_for_recompute("tracker-era", True, 30, 0, 5, 5, match_timestamp=fake_date),
+        ],
+    )
+
+    # One lucky match is counted but stays out of the ratio leaderboards.
+    lucky = UserInfo(2, "Lucky", None, "ubi2", None, "UTC", 0)
+    upsert_user_info(lucky.id, lucky.display_name, None, "ubi2", None, "UTC", 0)
+    insert_user_activity(lucky.id, lucky.display_name, CHANNEL1_ID, GUILD_ID, EVENT_CONNECT, recently)
+    lucky_match = _match_for_recompute("lucky", True, 30, 0, 5, 5)
+    lucky_match.user_id = lucky.id
+    insert_if_nonexistant_full_match_info(lucky, [lucky_match])
+
+    assert data_access_fetch_top_ranked_matches_played(from_date, 10) == [("Collected", 10), ("Lucky", 1)]
+    assert data_access_fetch_top_win_rateranked_matches_played(from_date, 10) == [("Collected", 50.0)]
+    assert data_access_fetch_top_kill_per_match_rank(from_date, 10) == [("Collected", 7.0)]
+    assert data_access_fetch_top_team_kill(from_date, 10) == [("Collected", 10, 10, 100.0)]
+    assert data_access_fetch_time_played_siege(from_date, 10) == [("Collected", 5)]
 
 
 @patch.object(analytic_data_access, analytic_data_access.print_log.__name__)

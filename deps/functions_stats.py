@@ -7,7 +7,6 @@ from typing import Optional, Sequence, Union
 from datetime import date, datetime, timedelta, timezone
 import discord
 from deps.functions_date import get_now_eastern
-from deps.stats_cc import stats_cc_is_primary
 from deps.analytic_visualizer import display_user_top_operators
 from deps.analytic_functions import compute_users_voice_channel_time_sec, computer_users_voice_in_out
 from deps.analytic_data_access import (
@@ -19,7 +18,6 @@ from deps.analytic_data_access import (
     data_access_fetch_best_worse_map,
     data_access_fetch_clutch_round_rate,
     data_access_fetch_clutch_win_rate,
-    data_access_fetch_count_total_wallbangs,
     data_access_fetch_first_death,
     data_access_fetch_first_kill,
     data_access_fetch_kd_by_user,
@@ -33,7 +31,6 @@ from deps.analytic_data_access import (
     data_access_fetch_tk_count_by_user,
     data_access_fetch_top_breacher,
     data_access_fetch_top_kill_per_match_rank,
-    data_access_fetch_top_matches_played,
     data_access_fetch_top_ranked_matches_played,
     data_access_fetch_top_team_kill,
     data_access_fetch_top_win_rateranked_matches_played,
@@ -52,20 +49,16 @@ from deps.log import print_error_log, print_log
 
 DISCORD_MESSAGE_MAX_LENGTH = 2000
 CODE_BLOCK_FENCE = "```"
+RETIRED_DAILY_STATS_NUMBERS = (17, 23)
 
 
 def available_daily_stats_numbers() -> list[int]:
-    """Stat numbers that can be produced by the active match provider.
+    """Stat numbers in the daily rotation.
 
-    stats.cc telemetry is ranked-only and has no wallbang field, so under stats.cc:
-    - 17 (all-mode match count) would duplicate 18 (ranked match count)
-    - 23 (wallbangs) has no source at all
-    Skipping them keeps the rotation from posting an empty or duplicated table.
+    The leaderboards use only the collected stats.cc data, which is ranked-only and has
+    no wallbang field, so 17 (all-mode match count) and 23 (wallbangs) were retired.
     """
-    numbers = list(range(27))
-    if stats_cc_is_primary():
-        numbers = [number for number in numbers if number not in (17, 23)]
-    return numbers
+    return [number for number in range(28) if number not in RETIRED_DAILY_STATS_NUMBERS]
 
 
 async def send_daily_stats_to_a_guild(guild: discord.Guild, stats_number: Optional[int] = None):
@@ -170,9 +163,6 @@ A rate around 0.1 is normal since Siege is a 5v5 game. A rate above 0.1 might me
         msg_instruction = """The rollbacks stats contains only the number of rollbacks that you lost point points.
 Losing points means you played with a cheater and the system removes the gained point from your account.
 The rollbacks that added points are not counted in this stats and will be shown another day."""
-    elif function_number == 17:
-        msg = stats_top_matches(day_30, last_30_days, 30)
-        msg_instruction = f"""The total count of matches includes Quick match, unranked, ranked match. Only people active in the last {day_30} days are in the stats."""
     elif function_number == 18:
         msg = stats_top_ranked_matches(day_30, last_30_days, 30)
         msg_instruction = f"""Only people active in the last {day_30} days are in the stats."""
@@ -180,26 +170,24 @@ The rollbacks that added points are not counted in this stats and will be shown 
         msg = stats_top_win_rate_ranked_matches(day_30, last_30_days, 30)
     elif function_number == 20:
         msg = stats_top_team_kill(day_30, last_30_days, 30)
-        msg_instruction = f"""The total count of team kills in order of percentage by players active in the last {day_30} days. The number includes stats for the lifetime of the account. The percentage means the percentage of TK per match. Some one with 10% means that 10% of matches TK their teammate."""
+        msg_instruction = f"""The total count of team kills in order of percentage by players active in the last {day_30} days. The number includes only the collected ranked matches. The percentage means the percentage of TK per match. Some one with 10% means that 10% of matches TK their teammate."""
     elif function_number == 21:
         msg = stats_average_kill_per_rank_match(day_30, last_30_days, 30)
     elif function_number == 22:
         msg = stats_count_breaching(day_30, last_30_days, 30)
         msg_instruction = (
             "That stats is about using a breach entry operators, not the amount of time someone breached a wall. "
-            "The primary source is stats.cc playstyle rounds; legacy operator aggregates are used only when those rounds are unavailable."
+            "It counts the stats.cc playstyle rounds collected by the bot."
         )
-    elif function_number == 23:
-        msg = stats_total_wallbangs(day_30, last_30_days, 30)
     elif function_number == 24:
         msg = stats_total_attacker_fragger(day_30, last_30_days, 30)
         msg_instruction = (
             "That stats is about rounds played as a front-line entry fragger. "
-            "The primary source is stats.cc playstyle rounds; legacy operator aggregates are used only when those rounds are unavailable."
+            "It counts the stats.cc playstyle rounds collected by the bot."
         )
     elif function_number == 25:
         msg = stats_total_time_playing_siege(day_30, last_30_days, 30)
-        msg_instruction = "The time includes only the time in Siege using the active account currently associated with the user (/setmyactiveaccount or /setupprofile to change)."
+        msg_instruction = "The time includes only the ranked matches collected by the bot."
     elif function_number == 26:
         msg = stats_total_time_playing_server(day_30, day_beginning, 30)
         msg_instruction = "The time includes all the time in voice channel regardless if in or not a match. The bot started collecting information since September 2024 (missing the first ~6 months of this server)."
@@ -403,36 +391,13 @@ def stats_best_worse_map(day: int, last_x_day: date, index: int = 0) -> tuple[st
     )
 
 
-def _lifetime_or_collected(lifetime: str, collected: str) -> str:
-    """Pick the honest label for the active provider.
-
-    Under stats.cc the profile snapshot is rebuilt from collected match rows, which
-    are ranked-only, so "since account created" would overstate the coverage.
-    """
-    return collected if stats_cc_is_primary() else lifetime
-
-
-def stats_top_matches(day: int, last_x_day: date, top: int) -> str:
-    """
-    Get the top matches played by users
-    """
-    stats = data_access_fetch_top_matches_played(last_x_day, top)
-    return build_msg_2_columns(
-        _lifetime_or_collected("matches count since account created", "matches collected"),
-        f"for people active in the last {day} days",
-        ["Name", "Count"],
-        stats,
-        top,
-    )
-
-
 def stats_top_ranked_matches(day: int, last_x_day: date, top: int) -> str:
     """
     Get the top rank matches played by users
     """
     stats = data_access_fetch_top_ranked_matches_played(last_x_day, top)
     return build_msg_2_columns(
-        _lifetime_or_collected("ranked matches count since account created", "ranked matches collected"),
+        "ranked matches collected",
         f"for people active in the last {day} days",
         ["Name", "Count"],
         stats,
@@ -446,9 +411,9 @@ def stats_top_win_rate_ranked_matches(day: int, last_x_day: date, top: int) -> s
     """
     stats = data_access_fetch_top_win_rateranked_matches_played(last_x_day, top)
     return build_msg_2_columns(
-        _lifetime_or_collected("ranked win rate since account created", "ranked win rate collected"),
+        "ranked win rate collected",
         f"for people active in the last {day} days",
-        ["Name", "Count"],
+        ["Name", "Win %"],
         stats,
         top,
     )
@@ -460,7 +425,7 @@ def stats_top_team_kill(day: int, last_x_day: date, top: int) -> str:
     """
     stats = data_access_fetch_top_team_kill(last_x_day, top)
     return build_msg_4_columns(
-        _lifetime_or_collected("team kill since account created", "team kill collected"),
+        "team kill in collected ranked matches",
         f"for people active in the last {day} days",
         ["Name", "TK", "Matches", "%TK/Match"],
         stats,
@@ -474,11 +439,9 @@ def stats_average_kill_per_rank_match(day: int, last_x_day: date, top: int) -> s
     """
     stats = data_access_fetch_top_kill_per_match_rank(last_x_day, top)
     return build_msg_2_columns(
-        _lifetime_or_collected(
-            "average kill per match since account created", "average kill per ranked match collected"
-        ),
+        "average kill per ranked match collected",
         f"for people active in the last {day} days",
-        ["Name", "Count"],
+        ["Name", "Kills"],
         stats,
         top,
     )
@@ -491,20 +454,6 @@ def stats_count_breaching(day: int, last_x_day: date, top: int) -> str:
     stats = data_access_fetch_top_breacher(last_x_day, top)
     return build_msg_2_columns(
         "breach playstyle rounds collected",
-        f"for people active in the last {day} days",
-        ["Name", "Count"],
-        stats,
-        top,
-    )
-
-
-def stats_total_wallbangs(day: int, last_x_day: date, top: int) -> str:
-    """
-    Get the total wall bangs
-    """
-    stats = data_access_fetch_count_total_wallbangs(last_x_day, top)
-    return build_msg_2_columns(
-        "wall bang since account created",
         f"for people active in the last {day} days",
         ["Name", "Count"],
         stats,
@@ -532,10 +481,7 @@ def stats_total_time_playing_siege(day: int, last_x_day: date, top: int) -> str:
     """
     stats = data_access_fetch_time_played_siege(last_x_day, top)
     return build_msg_2_columns(
-        _lifetime_or_collected(
-            "is the total amount of hours played Siege (rank, unranked, etc)",
-            "is the total amount of hours in collected ranked matches",
-        ),
+        "is the total amount of hours in collected ranked matches",
         f"for people active in the last {day} days",
         ["Name", "Hours"],
         stats,
@@ -874,7 +820,7 @@ def build_msg_2_columns(
     stats_name: str,
     info_time_str: str,
     cols_name: Sequence[str],
-    stats_tuple: Sequence[tuple[str, int]],
+    stats_tuple: Sequence[tuple[str, Union[int, float]]],
     top: int = 20,
     start_index: int = 0,
 ) -> str:

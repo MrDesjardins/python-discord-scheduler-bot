@@ -69,6 +69,7 @@ from deps.analytic_match_data_access import (
     insert_if_nonexistant_full_user_info,
     data_access_fetch_user_full_user_info,
     data_access_fetch_recent_win_loss,
+    recompute_all_user_full_stats_info_from_matches,
     recompute_user_full_stats_info_from_matches,
 )
 
@@ -99,13 +100,11 @@ from deps.analytic_leaderboard_data_access import (
 
 # Re-export ranking functions
 from deps.analytic_ranking_data_access import (
-    data_access_fetch_top_matches_played,
     data_access_fetch_top_ranked_matches_played,
     data_access_fetch_top_win_rateranked_matches_played,
     data_access_fetch_top_team_kill,
     data_access_fetch_top_kill_per_match_rank,
     data_access_fetch_top_breacher,
-    data_access_fetch_count_total_wallbangs,
     data_access_fetch_attacker_fragger_count,
     data_access_fetch_time_played_siege,
     data_access_fetch_time_played_siege_on_server,
@@ -161,6 +160,7 @@ __all__ = [
     "data_access_fetch_users_full_match_info",
     "data_access_fetch_user_matches_in_time_range",
     "insert_if_nonexistant_full_user_info",
+    "recompute_all_user_full_stats_info_from_matches",
     "recompute_user_full_stats_info_from_matches",
     "data_access_fetch_user_full_user_info",
     # Leaderboard functions
@@ -186,13 +186,11 @@ __all__ = [
     "data_access_fetch_best_worse_map",
     "data_access_fetch_unique_user_per_day",
     # Ranking functions
-    "data_access_fetch_top_matches_played",
     "data_access_fetch_top_ranked_matches_played",
     "data_access_fetch_top_win_rateranked_matches_played",
     "data_access_fetch_top_team_kill",
     "data_access_fetch_top_kill_per_match_rank",
     "data_access_fetch_top_breacher",
-    "data_access_fetch_count_total_wallbangs",
     "data_access_fetch_attacker_fragger_count",
     "data_access_fetch_time_played_siege",
     "data_access_fetch_time_played_siege_on_server",

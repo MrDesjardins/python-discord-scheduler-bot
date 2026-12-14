@@ -22,6 +22,8 @@ from tests.mock_model import mock_user1, mock_user2
 
 lock = asyncio.Lock()
 DELAY_SECOND = 5  # Delay to avoid rate limiting
+# stats.cc replaced tracker.gg; these live requests can hang behind its Cloudflare challenges.
+skip_tracker_gg = pytest.mark.skip(reason="tracker.gg is no longer used; stats.cc is the provider")
 
 
 async def get_r6tracker_max_rank_or_skip(ubisoft_user_name: str) -> tuple[str, int]:
@@ -196,6 +198,7 @@ async def test_increment_attempts_with_empty_queue_does_nothing():
         assert list_users is None or len(list_users) == 0
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_diamond() -> None:
     """
     Test the function to get the max rank from R6Tracker
@@ -207,6 +210,7 @@ async def test_data_access_get_r6tracker_max_rank_test_diamond() -> None:
     assert result == ("Diamond", 4343)
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_platinum() -> None:
     """
     Test the function to get the max rank from R6Tracker
@@ -218,6 +222,7 @@ async def test_data_access_get_r6tracker_max_rank_test_platinum() -> None:
     assert result == ("Platinum", 3211)
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_does_not_exist() -> None:
     """
     Test the function to get the max rank from R6Tracker
@@ -229,6 +234,7 @@ async def test_data_access_get_r6tracker_max_rank_test_does_not_exist() -> None:
     assert result == ("Copper", 0)
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_champion() -> None:
     """
     Test the function to get the max rank from R6Tracker
@@ -240,6 +246,7 @@ async def test_data_access_get_r6tracker_max_rank_test_champion() -> None:
     assert result == ("Champion", 4561)
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_emerald_period() -> None:
     """
     Test the function to get the max rank from R6Tracker
@@ -251,6 +258,7 @@ async def test_data_access_get_r6tracker_max_rank_test_emerald_period() -> None:
     assert result == ("Emerald", 3787)
 
 
+@skip_tracker_gg
 async def test_data_access_get_r6tracker_max_rank_test_gold() -> None:
     """
     Test the function to get the max rank from R6Tracker

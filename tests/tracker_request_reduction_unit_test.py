@@ -144,19 +144,21 @@ async def test_rank_refresh_without_fetching_only_uses_known_ranks():
 
 
 async def test_daily_profile_refresh_is_skipped_when_statscc_is_primary(monkeypatch):
-    """The Tracker profile/operator refresh must not run when stats.cc rebuilds the snapshot."""
+    """Under stats.cc every snapshot is rebuilt from match data and Tracker is never called."""
     monkeypatch.delenv("MATCH_STATS_PROVIDER", raising=False)
     now = datetime.now(timezone.utc)
     with (
         patch.object(bot_common_actions, "download_full_user_information_async", AsyncMock()) as download,
         patch.object(bot_common_actions, "fetch_and_persist_operator_stats", AsyncMock()) as operators,
         patch.object(bot_common_actions, "get_active_user_info") as active,
+        patch.object(bot_common_actions, "recompute_all_user_full_stats_info_from_matches") as rebuild_all,
     ):
         await bot_common_actions.persist_user_full_information_cross_guilds(now - timedelta(days=1), now)
 
     download.assert_not_awaited()
     operators.assert_not_awaited()
     active.assert_not_called()
+    rebuild_all.assert_called_once_with()
 
 
 async def test_daily_profile_refresh_still_runs_under_tracker_mode(monkeypatch):
