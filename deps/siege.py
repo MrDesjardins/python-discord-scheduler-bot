@@ -569,8 +569,13 @@ def get_aggregation_statscc_activity(
             count_in_menu += 1
         if bef is not None and aft is None:
             user_leaving += 1
-        # Any match done (ranked, standard, or a playlist stats.cc no longer names), back to menu
-        if _is_statscc_any_match_detail(bef) and _casefold_in(aft, _STATSCC_MAIN_MENU):
+        # Discord can switch between stats.cc and native details at the menu boundary.
+        # Mixed transitions route here. The overlay can also show the bare map before the menu.
+        if _casefold_in(aft, (*_STATSCC_MAIN_MENU, "in MENU")) and (
+            _is_statscc_any_match_detail(bef)
+            or is_statscc_ranked_between_rounds(bef)
+            or casefold_startswith(bef, _NATIVE_LFG_MATCH_PREFIXES)
+        ):
             done_match_waiting_in_menu += 1
 
         # Warming up done

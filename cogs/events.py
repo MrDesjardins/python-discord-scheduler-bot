@@ -894,9 +894,6 @@ class MyEventsCog(commands.Cog):
         if not after.voice or not after.voice.channel:
             return  # Ignore users not in a voice channel
 
-        lfg_voice_channel_ids = await data_access_get_guild_voice_channel_ids(guild_id)
-        lfg_voice_channel_ids_set: set[int] = set(lfg_voice_channel_ids) if lfg_voice_channel_ids is not None else set()
-
         # Check for activity changes
         before_activity = get_any_siege_activity(before)
         after_activity = get_any_siege_activity(after)
@@ -906,19 +903,20 @@ class MyEventsCog(commands.Cog):
         if before_details != after_details:
             message = f"on_presence_update: User {after.display_name} changed activity from {before_details} to {after_details}"
             print_log(message)
-        # Add the user to the voice channel list with the current siege activity detail
-        await data_access_update_voice_user_list(
-            guild_id,
-            after.voice.channel.id,
-            after.id,
-            ActivityTransition(before_details, after_details),
-        )
+            # A later presence update with the same detail used to erase an unprocessed
+            # match-to-menu or match-start transition during the five-second debounce.
+            await data_access_update_voice_user_list(
+                guild_id,
+                after.voice.channel.id,
+                after.id,
+                ActivityTransition(before_details, after_details),
+            )
 
-        # Automatic LFG only for mod-configured voice channels (`/modvoicechannel`), same list as schedule LFG pings
-        if after.voice.channel.id in lfg_voice_channel_ids_set:
-            await self.send_automatic_lfg_message_debounced(guild_id, after.voice.channel.id)
+            # Automatic LFG uses the same mod-configured voice channels as schedule pings.
+            lfg_voice_channel_ids = await data_access_get_guild_voice_channel_ids(guild_id)
+            if lfg_voice_channel_ids and after.voice.channel.id in lfg_voice_channel_ids:
+                await self.send_automatic_lfg_message_debounced(guild_id, after.voice.channel.id)
 
-        # Check for match start and send animated GIF
         await self.send_match_start_gif_debounced(guild_id, after.voice.channel.id)
 
         # stats.cc ranked score changes: debounce then update pending match-start GIF (in-round or match end)

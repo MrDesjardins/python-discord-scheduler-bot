@@ -330,6 +330,35 @@ class TestChannelMoveAtomicity:
             mock_update_voice_list.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_presence_refresh_keeps_pending_auto_lfg_transition(
+    mock_bot, mock_member, mock_voice_state, mock_voice_channel
+):
+    cog = MyEventsCog(mock_bot)
+    mock_voice_state.channel = mock_voice_channel
+    mock_member.voice = mock_voice_state
+    mock_member.activities = [discord.Activity(name="Rainbow Six Siege", details="in MENU")]
+    before = Mock(bot=False, guild=mock_member.guild, display_name=mock_member.display_name)
+    before.activities = [discord.Activity(name="stats.cc", details="Match Ending: Ranked Flex on Chalet")]
+
+    with (
+        patch("cogs.events.data_access_get_main_text_channel_id", return_value=123),
+        patch("cogs.events.data_access_get_channel", return_value=object()),
+        patch("cogs.events.data_access_get_guild_voice_channel_ids", return_value=[mock_voice_channel.id]),
+        patch("cogs.events.data_access_update_voice_user_list") as update_activity,
+        patch.object(cog, "send_automatic_lfg_message_debounced") as schedule_lfg,
+        patch.object(cog, "send_match_start_gif_debounced"),
+    ):
+        await cog.on_presence_update(before, mock_member)
+        await cog.on_presence_update(mock_member, mock_member)
+
+    update_activity.assert_awaited_once()
+    guild_id, channel_id, member_id, transition = update_activity.await_args.args
+    assert (guild_id, channel_id, member_id) == (mock_member.guild.id, mock_voice_channel.id, mock_member.id)
+    assert (transition.before, transition.after) == ("Match Ending: Ranked Flex on Chalet", "in MENU")
+    schedule_lfg.assert_awaited_once_with(mock_member.guild.id, mock_voice_channel.id)
+
+
 class TestMatchStartGif:
     """Test match start GIF sending logic"""
 

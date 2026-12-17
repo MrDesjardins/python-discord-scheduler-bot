@@ -138,6 +138,16 @@ def test_get_any_siege_activity_preserves_native_presence_when_usable_or_alone()
     assert get_any_siege_activity(member) is native
 
 
+def test_auto_lfg_counts_returns_to_menu_across_presence_sources() -> None:
+    transitions = {
+        1: ActivityTransition("Match Ending: Ranked Flex on Chalet", "in MENU"),
+        2: ActivityTransition("RANKED match - Round 4 / 6", "At the Main Menu"),
+        3: ActivityTransition("Match Ending: Ranked Flex on Chalet", "Ranked Flex on Chalet"),
+        4: ActivityTransition("Chalet", "At the Main Menu"),
+    }
+    assert get_aggregation_all_activities(transitions).done_match_waiting_in_menu == 3
+
+
 # --- _is_statscc_detail tests ---
 
 
