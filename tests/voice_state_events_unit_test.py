@@ -14,8 +14,16 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch, call
 import pytest
 import discord
 from cogs.events import MyEventsCog, _match_start_fingerprint
-from deps.bot_common_actions import _choose_match_start_gif_result, try_update_match_start_gif_with_result
-from deps.data_access import data_access_update_voice_user_list, lock_voice_user_list
+from deps.bot_common_actions import (
+    _choose_match_start_gif_result,
+    send_match_start_gif,
+    try_update_match_start_gif_with_result,
+)
+from deps.data_access import (
+    MessageUnavailableError,
+    data_access_update_voice_user_list,
+    lock_voice_user_list,
+)
 from deps.models import ActivityTransition
 from deps.siege import StatsCcRankedMatchEndResult
 from deps.system_database import EVENT_CONNECT, EVENT_DISCONNECT
@@ -1022,7 +1030,7 @@ class TestMatchStartGif:
             ),
             patch("deps.bot_common_actions.generate_match_end_static_summary", mock_static),
             patch("deps.bot_common_actions.generate_match_start_gif", mock_gif),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
         ):
             await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
@@ -1089,7 +1097,7 @@ class TestMatchStartGif:
                 AsyncMock(return_value=pending),
             ),
             patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNGBYTES")),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message"),
         ):
             await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
@@ -1131,7 +1139,7 @@ class TestMatchStartGif:
             ),
             patch("deps.bot_common_actions.generate_match_end_static_summary", mock_static),
             patch("deps.bot_common_actions.generate_match_start_gif", mock_gif),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
             patch("deps.bot_common_actions.data_access_set_pending_match_start_gif_message") as mock_set_pending,
         ):
@@ -1151,6 +1159,7 @@ class TestMatchStartGif:
                 999,
                 [101],
                 last_result_key="live:LEADING:1-0:Oregon",
+                match_map="Oregon",
             )
 
     @pytest.mark.asyncio
@@ -1188,7 +1197,7 @@ class TestMatchStartGif:
                 AsyncMock(return_value=pending),
             ),
             patch("deps.bot_common_actions.generate_match_start_gif", mock_gif),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_set_pending_match_start_gif_message") as mock_set_pending,
         ):
             await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
@@ -1249,7 +1258,7 @@ class TestMatchStartGif:
             ),
             patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
             patch("deps.bot_common_actions.generate_match_start_gif", AsyncMock(return_value=b"GIFBYTES")),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
             patch("deps.bot_common_actions.data_access_set_pending_match_start_gif_message") as mock_set_pending,
         ):
@@ -1275,6 +1284,7 @@ class TestMatchStartGif:
                     "is_tie": False,
                     "map_name": "Oregon",
                 },
+                match_map="Oregon",
             )
 
     def test_choose_result_prefers_complete_over_live_majority(self):
@@ -1328,7 +1338,7 @@ class TestMatchStartGif:
             ),
             patch("deps.bot_common_actions._members_in_voice_channel", return_value=[m1]),
             patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
             patch("deps.bot_common_actions.data_access_set_last_match_start_gif_time", AsyncMock()) as mock_set_time,
             patch(
@@ -1385,13 +1395,202 @@ class TestMatchStartGif:
                 AsyncMock(return_value=pending),
             ),
             patch("deps.bot_common_actions._members_in_voice_channel", return_value=[m1]),
-            patch("deps.bot_common_actions.data_access_get_message", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
             patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
         ):
             await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
 
         msg.edit.assert_not_awaited()
         mock_clear.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_try_update_ignores_another_matches_score_on_a_different_map(self, mock_bot, mock_guild):
+        """A second squad in the same VC must not put its score on this GIF."""
+
+        voice_id = 333333333
+        m1 = MagicMock(spec=discord.Member)
+        m1.id = 101
+        m1.display_name = "GifMember"
+        m1.bot = False
+        m1.voice = MagicMock()
+        m1.voice.channel = MagicMock()
+        m1.voice.channel.id = voice_id
+        m1.activities = []
+
+        other_act = discord.Activity(
+            name="stats.cc",
+            details="Match Ending: Ranked on Villa",
+            state="Winning: 4 - 0",
+            type=discord.ActivityType.playing,
+        )
+        m2 = MagicMock(spec=discord.Member)
+        m2.id = 202
+        m2.display_name = "OtherMatch"
+        m2.bot = False
+        m2.voice = MagicMock()
+        m2.voice.channel = MagicMock()
+        m2.voice.channel.id = voice_id
+        m2.activities = [other_act]
+
+        mock_guild.get_member = MagicMock(return_value=m1)
+        pending = {
+            "text_channel_id": 555,
+            "message_id": 999,
+            "member_ids": [101],
+            "match_map": "Oregon",
+        }
+        msg = MagicMock()
+        msg.edit = AsyncMock()
+
+        with (
+            patch(
+                "deps.bot_common_actions.data_access_get_pending_match_start_gif_message",
+                AsyncMock(return_value=pending),
+            ),
+            patch("deps.bot_common_actions._members_in_voice_channel", return_value=[m1, m2]),
+            patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
+        ):
+            await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
+
+        msg.edit.assert_not_awaited()
+        mock_clear.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_try_update_prefers_gif_roster_over_another_match(self, mock_bot, mock_guild):
+        """The GIF's own members' evidence wins over a teammate in a different match."""
+
+        voice_id = 333333333
+        roster_act = discord.Activity(
+            name="stats.cc",
+            details="Match Ending: Ranked on Oregon",
+            state="Winning: 5 - 4",
+            type=discord.ActivityType.playing,
+        )
+        m1 = MagicMock(spec=discord.Member)
+        m1.id = 101
+        m1.display_name = "GifMember"
+        m1.bot = False
+        m1.voice = MagicMock()
+        m1.voice.channel = MagicMock()
+        m1.voice.channel.id = voice_id
+        m1.activities = [roster_act]
+
+        other_act = discord.Activity(
+            name="stats.cc",
+            details="Match Ending: Ranked on Villa",
+            state="Winning: 4 - 0",
+            type=discord.ActivityType.playing,
+        )
+        m2 = MagicMock(spec=discord.Member)
+        m2.id = 202
+        m2.display_name = "OtherMatch"
+        m2.bot = False
+        m2.voice = MagicMock()
+        m2.voice.channel = MagicMock()
+        m2.voice.channel.id = voice_id
+        m2.activities = [other_act]
+
+        mock_guild.get_member = MagicMock(return_value=m1)
+        pending = {
+            "text_channel_id": 555,
+            "message_id": 999,
+            "member_ids": [101],
+            "match_map": "Oregon",
+        }
+        msg = MagicMock()
+        msg.edit = AsyncMock()
+
+        with (
+            patch(
+                "deps.bot_common_actions.data_access_get_pending_match_start_gif_message",
+                AsyncMock(return_value=pending),
+            ),
+            patch("deps.bot_common_actions._members_in_voice_channel", return_value=[m1, m2]),
+            patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
+            patch("deps.bot_common_actions.data_access_get_message_for_update", AsyncMock(return_value=msg)),
+            patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message"),
+        ):
+            await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
+
+        call_kw = msg.edit.await_args.kwargs
+        assert "**Won 5-4**" in call_kw["content"]
+        assert "Oregon" in call_kw["content"]
+
+    @pytest.mark.asyncio
+    async def test_try_update_keeps_pending_when_message_fetch_is_transient(self, mock_bot, mock_guild):
+        """A Discord hiccup must not discard the pending record that still has to post the result."""
+
+        voice_id = 333333333
+        act = discord.Activity(
+            name="stats.cc",
+            details="Match Ending: Ranked on Oregon",
+            state="Winning: 5 - 4",
+            type=discord.ActivityType.playing,
+        )
+        m1 = MagicMock(spec=discord.Member)
+        m1.id = 101
+        m1.display_name = "PlayerOne"
+        m1.bot = False
+        m1.voice = MagicMock()
+        m1.voice.channel = MagicMock()
+        m1.voice.channel.id = voice_id
+        m1.activities = [act]
+        mock_guild.get_member = MagicMock(return_value=m1)
+
+        pending = {"text_channel_id": 555, "message_id": 999, "member_ids": [101]}
+
+        with (
+            patch(
+                "deps.bot_common_actions.data_access_get_pending_match_start_gif_message",
+                AsyncMock(return_value=pending),
+            ),
+            patch("deps.bot_common_actions.generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
+            patch(
+                "deps.bot_common_actions.data_access_get_message_for_update",
+                AsyncMock(side_effect=MessageUnavailableError("Discord unavailable")),
+            ),
+            patch("deps.bot_common_actions.data_access_clear_pending_match_start_gif_message") as mock_clear,
+        ):
+            await try_update_match_start_gif_with_result(mock_bot, mock_guild, voice_id)
+
+        mock_clear.assert_not_called()
+
+
+class TestSendMatchStartGif:
+    """The send reports success only when Discord confirmed a GIF message."""
+
+    @pytest.mark.asyncio
+    async def test_timed_out_send_is_not_reported_as_posted(self, mock_bot):
+        vc_channel = MagicMock()
+        vc_channel.id = 333
+        vc_channel.name = "Flex"
+        vc_channel.members = [MagicMock(id=101, display_name="A", bot=False)]
+        text_channel = MagicMock()
+        text_channel.id = 555
+        text_channel.name = "general"
+        text_channel.send = AsyncMock(return_value=MagicMock(id=999))
+
+        async def fake_wait(tasks, timeout=None):
+            return set(), tasks
+
+        mock_bot.guild_emoji = {}
+
+        with (
+            patch(
+                "deps.bot_common_actions.data_access_get_channel",
+                AsyncMock(side_effect=lambda channel_id: vc_channel if channel_id == 333 else text_channel),
+            ),
+            patch("deps.bot_common_actions.data_access_get_main_text_channel_id", AsyncMock(return_value=555)),
+            patch("deps.bot_common_actions.generate_match_start_gif", AsyncMock(return_value=b"GIF")),
+            patch("deps.bot_common_actions.asyncio.wait", fake_wait),
+            patch("deps.bot_common_actions.data_access_set_pending_match_start_gif_message") as mock_set_pending,
+        ):
+            sent = await send_match_start_gif(mock_bot, 111, 333)
+
+        assert sent is False
+        mock_set_pending.assert_not_called()
 
 
 class TestMatchStartGifDebounce:

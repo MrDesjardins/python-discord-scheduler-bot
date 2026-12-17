@@ -115,7 +115,7 @@ async def test_finish_edits_gif_with_final_score_and_clears_records():
     with (
         patch.object(bot_common_actions, "data_access_get_guild", AsyncMock(return_value=_guild_with_member())),
         patch.object(bot_common_actions, "generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
-        patch.object(bot_common_actions, "data_access_get_message", AsyncMock(return_value=message)),
+        patch.object(bot_common_actions, "data_access_get_message_for_update", AsyncMock(return_value=message)),
         patch.object(bot_common_actions, "data_access_get_match_gif_awaiting_result", AsyncMock(return_value=record)),
         patch.object(
             bot_common_actions,
@@ -143,7 +143,7 @@ async def test_finish_keeps_newer_match_pending_slot():
     with (
         patch.object(bot_common_actions, "data_access_get_guild", AsyncMock(return_value=_guild_with_member())),
         patch.object(bot_common_actions, "generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
-        patch.object(bot_common_actions, "data_access_get_message", AsyncMock(return_value=message)),
+        patch.object(bot_common_actions, "data_access_get_message_for_update", AsyncMock(return_value=message)),
         patch.object(bot_common_actions, "data_access_get_match_gif_awaiting_result", AsyncMock(return_value=record)),
         patch.object(
             bot_common_actions,
@@ -167,7 +167,7 @@ async def test_finish_loses_race_to_stats_cc():
     with (
         patch.object(bot_common_actions, "data_access_get_guild", AsyncMock(return_value=_guild_with_member())),
         patch.object(bot_common_actions, "generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
-        patch.object(bot_common_actions, "data_access_get_message", AsyncMock(return_value=message)),
+        patch.object(bot_common_actions, "data_access_get_message_for_update", AsyncMock(return_value=message)),
         patch.object(bot_common_actions, "data_access_get_match_gif_awaiting_result", AsyncMock(return_value=None)),
     ):
         await bot_common_actions._finish_match_gif_from_r6_tracker(awaiting_record(), tracker_match())
@@ -183,7 +183,7 @@ async def test_finish_drops_record_when_message_was_deleted():
     with (
         patch.object(bot_common_actions, "data_access_get_guild", AsyncMock(return_value=_guild_with_member())),
         patch.object(bot_common_actions, "generate_match_end_static_summary", AsyncMock(return_value=b"PNG")),
-        patch.object(bot_common_actions, "data_access_get_message", AsyncMock(return_value=message)),
+        patch.object(bot_common_actions, "data_access_get_message_for_update", AsyncMock(return_value=message)),
         patch.object(bot_common_actions, "data_access_get_match_gif_awaiting_result", AsyncMock(return_value=record)),
         patch.object(bot_common_actions, "data_access_clear_match_gif_awaiting_result") as clear_awaiting,
     ):

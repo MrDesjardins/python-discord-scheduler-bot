@@ -91,6 +91,39 @@ async def data_access_get_message(guild_id: int, channel_id: int, message_id: in
     return await get_cache(True, f"{KEY_MESSAGE}:{guild_id}:{channel_id}:{message_id}", fetch)
 
 
+class MessageUnavailableError(Exception):
+    """Discord could not be reached; the message's absence is not proven."""
+
+
+async def data_access_get_message_for_update(
+    guild_id: int, channel_id: int, message_id: int
+) -> Union[discord.Message, None]:
+    """Fetch a message for a recovery/update flow.
+
+    ``None`` only means Discord confirmed the message or channel is gone.  A
+    transient HTTP failure raises :class:`MessageUnavailableError` instead, so a
+    caller never discards durable recovery state (a pending GIF / awaiting-result
+    record) merely because Discord hiccuped.  Do not use this in display paths
+    that can safely fall back to ``None``.
+    """
+
+    async def fetch():
+        try:
+            channel = await data_access_get_channel(channel_id)
+            if channel is None:
+                print_log(f"data_access_get_message_for_update: Channel {channel_id} not found for guild {guild_id}")
+                return None
+            return await channel.fetch_message(message_id)
+        except discord.errors.NotFound:
+            return None
+        except discord.errors.HTTPException as exc:
+            raise MessageUnavailableError(
+                f"Could not fetch message {message_id} in channel {channel_id} of guild {guild_id}: {exc}"
+            ) from exc
+
+    return await get_cache(True, f"{KEY_MESSAGE}:{guild_id}:{channel_id}:{message_id}", fetch)
+
+
 async def data_access_get_user(guild_id: int, user_id: int) -> Union[discord.User, None]:
     """Get the user by the given guild and user id"""
 
@@ -764,6 +797,7 @@ def data_access_set_pending_match_start_gif_message(
     match_fingerprint: str | None = None,
     match_participant_ids: list[int] | None = None,
     last_decided_result: dict[str, Any] | None = None,
+    match_map: str | None = None,
 ) -> None:
     """Store match-start GIF metadata and optional TribeMarkets state."""
     key = f"{KEY_PENDING_MATCH_START_GIF}:{guild_id}:{voice_channel_id}"
@@ -780,12 +814,37 @@ def data_access_set_pending_match_start_gif_message(
         value["match_participant_ids"] = match_participant_ids
     if last_decided_result is not None:
         value["last_decided_result"] = last_decided_result
+    if match_map is not None:
+        # The map the GIF announced. Result updates use it to reject a score
+        # streamed by someone in the same voice channel but in a different match.
+        value["match_map"] = match_map
     set_cache(
         False,
         key,
         value,
         TWO_HOUR_TTL,
     )
+
+
+async def data_access_record_pending_match_start_gif_candidate(
+    guild_id: int, voice_channel_id: int, message_id: int, decided_result: dict[str, Any]
+) -> bool:
+    """Stash a decided score the moment stats.cc shows it.
+
+    The final frame is often visible for only a few seconds; before this, the
+    score was only saved after the five-second debounce ran, so a frame that
+    vanished first left the GIF without a result forever. This writes only onto
+    the pending record for that exact message, so a delayed write for an older
+    match cannot replace a newer match's record. Returns whether it was stored.
+    """
+    key = f"{KEY_PENDING_MATCH_START_GIF}:{guild_id}:{voice_channel_id}"
+    pending = await get_cache(False, key)
+    if not pending or int(pending.get("message_id", 0)) != message_id:
+        return False
+    if str(pending.get("last_result_key", "")).startswith("final:"):
+        return False
+    set_cache(False, key, {**pending, "last_decided_result": decided_result}, TWO_HOUR_TTL)
+    return True
 
 
 def data_access_clear_pending_match_start_gif_message(guild_id: int, voice_channel_id: int) -> None:

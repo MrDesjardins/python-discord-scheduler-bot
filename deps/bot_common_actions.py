@@ -52,6 +52,8 @@ from deps.data_access import (
     data_access_get_main_text_channel_id,
     data_access_get_member,
     data_access_get_message,
+    data_access_get_message_for_update,
+    MessageUnavailableError,
     data_access_get_pending_match_start_gif_message,
     data_access_set_pending_match_start_gif_message,
     data_access_clear_pending_match_start_gif_message,
@@ -721,7 +723,7 @@ async def _finish_match_gif_from_r6_tracker(record: dict[str, Any], match: UserF
         media_bytes = await generate_match_end_static_summary(members_for_gif, result)
         if not media_bytes:
             return
-        message = await data_access_get_message(guild_id, record["text_channel_id"], message_id)
+        message = await data_access_get_message_for_update(guild_id, record["text_channel_id"], message_id)
         if message is None:
             data_access_clear_match_gif_awaiting_result(message_id)
             return
@@ -744,6 +746,10 @@ async def _finish_match_gif_from_r6_tracker(record: dict[str, Any], match: UserF
             f"_finish_match_gif_from_r6_tracker: finished match message {message_id} with {wl} "
             f"(R6 Tracker match {match.match_uuid}) in guild {guild_id}"
         )
+    except MessageUnavailableError as exc:
+        # Keep the awaiting-result record: Discord being unreachable is not proof
+        # the message was deleted, and the next poll must be able to finish it.
+        print_warning_log(f"_finish_match_gif_from_r6_tracker: {exc}")
     except discord.NotFound:
         data_access_clear_match_gif_awaiting_result(message_id)
     except discord.HTTPException as exc:
@@ -1658,6 +1664,22 @@ def _members_in_voice_channel(guild: discord.Guild, voice_channel_id: int) -> li
     return []
 
 
+def _results_for_expected_map(
+    results: list[StatsCcRankedMatchEndResult], expected_map: str | None
+) -> list[StatsCcRankedMatchEndResult]:
+    """Drop scores that name a different map than the one this GIF announced.
+
+    stats.cc often omits the map mid-frame, so a missing map is kept. A known
+    different map, however, is positive evidence of another match: prod showed a
+    teammate's second game overwriting the first game's GIF because everyone in
+    the voice channel was treated as being in the same match.
+    """
+    if not expected_map:
+        return results
+    normalized = expected_map.strip().casefold()
+    return [r for r in results if not r.map_name or r.map_name.strip().casefold() == normalized]
+
+
 def _choose_match_start_gif_result(
     results: list[StatsCcRankedMatchEndResult],
 ) -> Optional[StatsCcRankedMatchEndResult]:
@@ -1937,23 +1959,29 @@ async def send_match_start_gif(
                         f"send_match_start_gif: Fallback market link also failed for market "
                         f"{market.market_id}: {fallback_exc}"
                     )
-        message_id = sent_message.id if sent_message is not None else 0
         if sent_message is None:
+            # A timed-out send may still land later, but we have no message ID, so
+            # there is nothing an update/recovery flow can ever edit. Recording a
+            # pending GIF with message_id 0 made the caller report success and
+            # suppressed the retry, leaving the squad with a market but no GIF.
+            # Market metadata is still persisted below for delayed reconciliation.
             print_warning_log(
-                "send_match_start_gif: Preserving market metadata without a GIF message ID; "
-                "result settlement will continue without GIF updates"
+                "send_match_start_gif: GIF delivery was not confirmed; preserving only market metadata "
+                "and reporting the send as unsuccessful"
             )
-        data_access_set_pending_match_start_gif_message(
-            guild_id,
-            voice_channel_id,
-            text_channel.id,
-            message_id,
-            [m.id for m in members_for_gif],
-            market=market.as_dict() if market is not None else None,
-            started_at=started_at,
-            match_fingerprint=match_fingerprint,
-            match_participant_ids=match_participant_ids,
-        )
+        else:
+            data_access_set_pending_match_start_gif_message(
+                guild_id,
+                voice_channel_id,
+                text_channel.id,
+                sent_message.id,
+                [m.id for m in members_for_gif],
+                market=market.as_dict() if market is not None else None,
+                started_at=started_at,
+                match_fingerprint=match_fingerprint,
+                match_participant_ids=match_participant_ids,
+                match_map=map_name,
+            )
         if market is not None:
             # The cache entry drives the short-lived GIF edits.  The durable
             # record drives delayed R6 Tracker reconciliation after users leave
@@ -1971,6 +1999,8 @@ async def send_match_start_gif(
                 )
             except Exception as exc:  # cache fallback still preserves the live GIF flow
                 print_error_log(f"send_match_start_gif: Could not persist TribeMarkets reconciliation state: {exc}")
+        if sent_message is None:
+            return False
         print_log(
             f"send_match_start_gif: Successfully sent GIF to {text_channel.name} "
             f"(will auto-delete after {MATCH_START_GIF_DELETE_AFTER_SECONDS // 60} minutes)"
@@ -1998,7 +2028,11 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
             return
         member_ids = [int(x) for x in raw_ids]
 
-        parsed_results: list[StatsCcRankedMatchEndResult] = []
+        expected_map = pending.get("match_map")
+        if not expected_map and isinstance(pending.get("market"), dict):
+            expected_map = pending["market"].get("map_name")
+        roster_results: list[StatsCcRankedMatchEndResult] = []
+        other_results: list[StatsCcRankedMatchEndResult] = []
         seen_member_ids: set[int] = set()
         for uid in member_ids:
             member = guild.get_member(uid)
@@ -2013,7 +2047,7 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
             act = get_statscc_activity(member)
             member_result = parse_statscc_ranked_score_from_activity(act)
             if member_result is not None:
-                parsed_results.append(member_result)
+                roster_results.append(member_result)
 
         # Fallback: anyone in the same VC may still show the final score on stats.cc after the GIF
         # roster drops "Match Ending" / ranked details first (common with debounce + per-user presence).
@@ -2023,9 +2057,24 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
             act = get_statscc_activity(vm)
             member_result = parse_statscc_ranked_score_from_activity(act)
             if member_result is not None:
-                parsed_results.append(member_result)
+                other_results.append(member_result)
 
-        parsed_result = _choose_match_start_gif_result(parsed_results)
+        # Evidence from the GIF's own roster always wins: a different player in
+        # the same voice channel may be streaming another ranked match (they were
+        # never in the GIF). When the announced map is known, a result naming a
+        # different map belongs to that other match as well and is discarded, so
+        # the pending record's own decided score can settle this GIF instead.
+        filtered_roster = _results_for_expected_map(roster_results, expected_map)
+        if filtered_roster:
+            parsed_result = _choose_match_start_gif_result(filtered_roster)
+        else:
+            filtered_other = _results_for_expected_map(other_results, expected_map)
+            if other_results and not filtered_other:
+                print_log(
+                    "try_update_match_start_gif_with_result: rejected result(s) streamed by another "
+                    f"match (expected map {expected_map}) for guild {guild.id}, channel {voice_channel_id}"
+                )
+            parsed_result = _choose_match_start_gif_result(filtered_other)
         if parsed_result is None:
             # Nobody is showing a ranked score any more (match ended, everyone back
             # in the menu). Finalize from the decided score captured mid-match.
@@ -2222,7 +2271,7 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
 
         text_channel_id = int(pending["text_channel_id"])
         message_id = int(pending["message_id"])
-        message = await data_access_get_message(guild.id, text_channel_id, message_id)
+        message = await data_access_get_message_for_update(guild.id, text_channel_id, message_id)
         if message is None:
             data_access_clear_pending_match_start_gif_message(guild.id, voice_channel_id)
             return
@@ -2293,6 +2342,10 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
                 pending_kwargs["match_fingerprint"] = pending["match_fingerprint"]
             if pending.get("match_participant_ids"):
                 pending_kwargs["match_participant_ids"] = pending["match_participant_ids"]
+            # Keep the announced map so later frames can reject another match's score.
+            announced_map = pending.get("match_map") or parsed_result.map_name
+            if announced_map:
+                pending_kwargs["match_map"] = announced_map
             if pending.get("started_at"):
                 with suppress(ValueError, TypeError):
                     pending_kwargs["started_at"] = datetime.fromisoformat(str(pending["started_at"]))
@@ -2311,6 +2364,10 @@ async def try_update_match_start_gif_with_result(bot: MyBot, guild: discord.Guil
             f"try_update_match_start_gif_with_result: updated match message {message_id} "
             f"({result_log}) in guild {guild.id}"
         )
+    except MessageUnavailableError as e:
+        # Transient Discord failure: keep the pending record so the next pass can
+        # finish this GIF instead of losing its result forever.
+        print_warning_log(f"try_update_match_start_gif_with_result: {e}")
     except discord.NotFound:
         data_access_clear_pending_match_start_gif_message(guild.id, voice_channel_id)
     except discord.HTTPException as e:

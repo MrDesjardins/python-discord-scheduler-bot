@@ -26,6 +26,7 @@ from deps.analytic_data_access import fetch_user_info_by_user_id
 from deps.data_access_data_class import UserInfo
 from deps.system_database import EVENT_CONNECT, EVENT_DISCONNECT, database_manager
 from deps.bot_common_actions import (
+    _decided_result_payload,
     move_members_between_voice_channel,
     send_automatic_lfg_message,
     send_notification_voice_channel,
@@ -44,6 +45,7 @@ from deps.data_access import (
     data_access_update_voice_user_list,
     data_access_get_voice_user_list,
     data_access_get_pending_match_start_gif_message,
+    data_access_record_pending_match_start_gif_candidate,
     data_access_clear_pending_match_start_gif_message,
     data_access_get_last_match_start_gif_time,
     data_access_set_last_match_start_gif_time,
@@ -83,6 +85,7 @@ from deps.siege import (
     is_statscc_ranked_detail,
     is_statscc_ranked_match_start,
     parse_statscc_ranked_score_from_activity,
+    statscc_ranked_score_is_decided,
 )
 from deps.tribemarkets import infer_map_name
 from deps.follow_functions import send_private_notification_following_user
@@ -928,6 +931,21 @@ class MyEventsCog(commands.Cog):
         parsed_ranked_before = (
             parse_statscc_ranked_score_from_activity(before_stats_cc) if before_stats_cc is not None else None
         )
+        # Save a decided score before the five-second debounce: stats.cc's final
+        # frame often disappears first, and the debounced re-read then sees only
+        # the menu. The write is pinned to the pending message id so a late write
+        # for an old match cannot land on a newer match's record.
+        if parsed_ranked_after is not None and statscc_ranked_score_is_decided(
+            parsed_ranked_after.our_score, parsed_ranked_after.their_score
+        ):
+            pending_candidate = await data_access_get_pending_match_start_gif_message(guild_id, after.voice.channel.id)
+            if pending_candidate is not None:
+                await data_access_record_pending_match_start_gif_candidate(
+                    guild_id,
+                    after.voice.channel.id,
+                    int(pending_candidate.get("message_id", 0)),
+                    _decided_result_payload(parsed_ranked_after),
+                )
         schedule_gif_result_update = False
         if parsed_ranked_after is not None and after_stats_cc is not None:
             before_state = before_stats_cc.state if before_stats_cc else None
