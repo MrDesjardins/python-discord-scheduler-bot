@@ -291,11 +291,13 @@ def get_statscc_activity(member: discord.Member) -> Optional[discord.Activity]:
 
 
 def get_any_siege_activity(member: discord.Member) -> Optional[discord.Activity]:
-    """
-    Get Siege activity from either native game or stats.cc.
-    Tries native Siege first, then falls back to stats.cc.
-    """
-    return get_siege_activity(member) or get_statscc_activity(member)
+    """Use native match details when available, otherwise use stats.cc details."""
+    native_activity = get_siege_activity(member)
+    if native_activity is not None and (native_activity.details or "").strip():
+        return native_activity
+    # The native-first rule from 421d5ca also accepted name-only Siege presence.
+    # That can hide stats.cc's Ranked Flex operator-pick transition and skip the GIF and market.
+    return get_statscc_activity(member) or native_activity
 
 
 _STATSCC_MATCH_END_SCORE_RE = re.compile(

@@ -10,6 +10,7 @@ import discord
 from deps.models import ActivityTransition
 from deps.siege import (
     casefold_startswith,
+    get_any_siege_activity,
     get_statscc_activity,
     get_aggregation_statscc_activity,
     get_aggregation_all_activities,
@@ -107,6 +108,34 @@ def test_get_statscc_activity_no_activities() -> None:
     member.activities = []
     result = get_statscc_activity(member)
     assert result is None
+
+
+def test_ranked_flex_start_with_name_only_native_presence() -> None:
+    member = MagicMock(spec=discord.Member)
+    native = _make_activity("Rainbow Six Siege")
+
+    def details_with_statscc(details: str) -> Optional[str]:
+        member.activities = [native, _make_activity("stats.cc", details)]
+        activity = get_any_siege_activity(member)
+        return activity.details if activity else None
+
+    waiting = details_with_statscc("Ranked Flex")
+    picking = details_with_statscc("Picking Operators: Ranked Flex on Chalet")
+    between_rounds = details_with_statscc("Ranked Flex on Chalet")
+
+    assert get_aggregation_all_activities({1: ActivityTransition(waiting, picking)}).looking_ranked_match == 1
+    assert get_aggregation_all_activities({1: ActivityTransition(between_rounds, picking)}).looking_ranked_match == 0
+
+
+def test_get_any_siege_activity_preserves_native_presence_when_usable_or_alone() -> None:
+    member = MagicMock(spec=discord.Member)
+    native = _make_activity("Rainbow Six Siege", "RANKED match - Round 1 / 6")
+    member.activities = [native, _make_activity("stats.cc", "At the Main Menu")]
+    assert get_any_siege_activity(member) is native
+
+    native.details = None
+    member.activities = [native]
+    assert get_any_siege_activity(member) is native
 
 
 # --- _is_statscc_detail tests ---
