@@ -61,6 +61,9 @@ from deps.data_access import (
     data_access_get_match_gif_awaiting_result,
     data_access_list_match_gifs_awaiting_result,
     data_access_set_match_gif_awaiting_result,
+    data_access_schedule_match_gif_cleanup,
+    data_access_list_due_match_gif_cleanups,
+    data_access_clear_match_gif_cleanup,
     data_access_set_last_match_start_gif_time,
     data_access_set_last_match_start_gif_finished_map,
     data_access_clear_last_match_start_gif_finished_map,
@@ -69,6 +72,7 @@ from deps.data_access import (
     data_access_get_r6tracker_max_rank,
     data_access_get_reaction_message,
     data_access_get_voice_user_list,
+    data_access_get_voice_pending_events,
     data_access_increment_member_stats_attempts,
     data_access_set_daily_message_id,
     data_access_set_gaming_session_last_activity,
@@ -109,6 +113,7 @@ from deps.values import (
 )
 from deps.siege import (
     get_aggregation_all_activities,
+    merge_pending_activity_transitions,
     get_color_for_rank,
     get_guild_rank_emoji,
     format_lfg_message,
@@ -756,6 +761,30 @@ async def _finish_match_gif_from_r6_tracker(record: dict[str, Any], match: UserF
         print_warning_log(f"_finish_match_gif_from_r6_tracker: HTTP error: {exc}")
 
 
+async def delete_expired_match_start_gifs() -> None:
+    """Delete GIFs whose deadline passed while the process was down.
+
+    discord.py's ``delete_after`` is an in-process asyncio task; a restart loses
+    it and the match-start GIF would otherwise stay in the channel forever.
+    """
+    for record in data_access_list_due_match_gif_cleanups():
+        message_id = int(record["message_id"])
+        try:
+            message = await data_access_get_message_for_update(
+                int(record["guild_id"]), int(record["channel_id"]), message_id
+            )
+            await message.delete()
+        except MessageUnavailableError as exc:
+            print_warning_log(f"delete_expired_match_start_gifs: {exc}")
+            continue
+        except discord.NotFound:
+            pass
+        except (discord.HTTPException, KeyError, TypeError, ValueError) as exc:
+            print_warning_log(f"delete_expired_match_start_gifs: could not delete {message_id}: {exc}")
+            continue
+        data_access_clear_match_gif_cleanup(message_id)
+
+
 async def reconcile_pending_tribemarkets(
     fetched_users: list[UserWithUserMatchInfo] | None = None,
 ) -> None:
@@ -1246,7 +1275,8 @@ async def send_automatic_lfg_message(bot: MyBot, guild_id: int, voice_channel_id
     needed_user = 5 - user_count_vc
     # At this point, we have 1 to 4 users in the voice channel, we still miss few to get 5
     try:
-        aggregation = get_aggregation_all_activities(dict_users)
+        pending_events = await data_access_get_voice_pending_events(guild_id, voice_channel_id)
+        aggregation = get_aggregation_all_activities(merge_pending_activity_transitions(dict_users, pending_events))
         print_log(
             f"""send_automatic_lfg_message: count_in_menu {aggregation.count_in_menu}, game_not_started {aggregation.game_not_started}, user_leaving {aggregation.user_leaving}, warming_up {aggregation.warming_up}, done_warming_up {aggregation.done_warming_up_waiting_in_menu}, done_match_waiting_in_menu {aggregation.done_match_waiting_in_menu}, playing_rank {aggregation.playing_rank}, playing_standard {aggregation.playing_standard} for voice channel {voice_channel_id}"""
         )
@@ -1872,6 +1902,12 @@ async def send_match_start_gif(
                     "started_at": started_at.astimezone(timezone.utc).isoformat(),
                 },
                 MATCH_START_GIF_DELETE_AFTER_SECONDS,
+            )
+            data_access_schedule_match_gif_cleanup(
+                guild_id,
+                text_channel.id,
+                sent_message.id,
+                datetime.now(timezone.utc) + timedelta(seconds=MATCH_START_GIF_DELETE_AFTER_SECONDS),
             )
         except asyncio.TimeoutError:
             print_error_log(

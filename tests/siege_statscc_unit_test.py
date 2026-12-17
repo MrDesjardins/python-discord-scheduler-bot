@@ -20,6 +20,7 @@ from deps.siege import (
     _is_statscc_detail,
     parse_statscc_ranked_match_ending,
     parse_statscc_ranked_score_from_activity,
+    resolve_presence_transition_details,
     statscc_ranked_score_is_decided,
 )
 
@@ -136,6 +137,61 @@ def test_get_any_siege_activity_preserves_native_presence_when_usable_or_alone()
     native.details = None
     member.activities = [native]
     assert get_any_siege_activity(member) is native
+
+
+def test_presence_resolution_prefers_live_statscc_over_frozen_native_menu() -> None:
+    """Native stuck on "in MENU" must not hide stats.cc's real operator-pick start."""
+    before = MagicMock(spec=discord.Member)
+    before.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "In Queue"),
+    ]
+    after = MagicMock(spec=discord.Member)
+    after.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "Picking Operators: Ranked Flex on Chalet"),
+    ]
+
+    before_detail, after_detail = resolve_presence_transition_details(before, after)
+    assert before_detail == "In Queue"
+    assert after_detail == "Picking Operators: Ranked Flex on Chalet"
+
+
+def test_presence_resolution_reports_completion_when_native_returns_to_menu() -> None:
+    """stats.cc shows the last in-round frame while native already returned to menu."""
+    before = MagicMock(spec=discord.Member)
+    before.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "In round: Ranked Flex on Chalet"),
+    ]
+    after = MagicMock(spec=discord.Member)
+    after.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "At the Main Menu"),
+    ]
+
+    before_detail, after_detail = resolve_presence_transition_details(before, after)
+    assert before_detail == "In round: Ranked Flex on Chalet"
+    assert after_detail == "in MENU"
+
+
+def test_presence_resolution_does_not_replay_unchanged_statscc_match() -> None:
+    """Both sides sitting in the same in-round frame produce no event."""
+    before = MagicMock(spec=discord.Member)
+    before.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "In round: Ranked Flex on Chalet"),
+    ]
+    after = MagicMock(spec=discord.Member)
+    after.activities = [
+        _make_activity("Rainbow Six Siege", "in MENU"),
+        _make_activity("stats.cc", "In round: Ranked Flex on Chalet"),
+    ]
+
+    assert resolve_presence_transition_details(before, after) == (
+        "In round: Ranked Flex on Chalet",
+        "In round: Ranked Flex on Chalet",
+    )
 
 
 def test_auto_lfg_counts_returns_to_menu_across_presence_sources() -> None:

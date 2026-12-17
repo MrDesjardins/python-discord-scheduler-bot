@@ -2,21 +2,49 @@
 Unit tests for the stats message helpers
 """
 
+from unittest.mock import MagicMock, patch
+
+import pytest
+
 from deps.functions_stats import (
     CODE_BLOCK_FENCE,
     available_daily_stats_numbers,
     build_msg_2_columns,
     fit_code_block_message,
+    send_daily_stats_to_a_guild,
 )
 
 
 def test_available_daily_stats_numbers_skips_retired_stats_and_keeps_the_last_one():
-    """17 and 23 have no stats.cc source; 27 (time with partners) is still posted."""
-    numbers = available_daily_stats_numbers()
+    """17/23 have no stats.cc source and rollbacks are unsupported there; 27 is still posted."""
+    with patch("deps.functions_stats.stats_cc_is_primary", return_value=True):
+        numbers = available_daily_stats_numbers()
+    assert 6 not in numbers
+    assert 16 not in numbers
     assert 17 not in numbers
     assert 23 not in numbers
     assert numbers[-1] == 27
+    assert len(numbers) == 24
+
+
+def test_available_daily_stats_numbers_keeps_rollbacks_for_a_rollback_capable_provider():
+    """A provider that flags rollbacks may still rotate the two rollback reports."""
+    with patch("deps.functions_stats.stats_cc_is_primary", return_value=False):
+        numbers = available_daily_stats_numbers()
+    assert 6 in numbers
+    assert 16 in numbers
     assert len(numbers) == 26
+
+
+@pytest.mark.asyncio
+async def test_send_daily_stats_reports_failure_for_a_retired_id() -> None:
+    """The operator must not be told a retired id completed when nothing was sent."""
+    guild = MagicMock()
+    guild.id = 1
+    guild.name = "guild"
+    with patch("deps.functions_stats.stats_cc_is_primary", return_value=True):
+        sent = await send_daily_stats_to_a_guild(guild, 17)
+    assert sent is False
 
 
 def test_fit_code_block_message_short_message_unchanged():

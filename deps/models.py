@@ -346,9 +346,13 @@ class Reason:
 class ActivityTransition:
     """Keep Track of the last two activity details"""
 
-    def __init__(self, before: Optional[str], after: Optional[str]):
+    def __init__(self, before: Optional[str], after: Optional[str], updated_at: Optional[datetime] = None):
         self.before = before
         self.after = after
+        # When the transition was observed. A stale transition must never be
+        # replayed as a fresh match start/end by a later presence update from a
+        # different member (see get_aggregation_all_activities).
+        self.updated_at = updated_at
 
 
 @dataclasses.dataclass

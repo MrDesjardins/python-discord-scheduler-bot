@@ -46,10 +46,12 @@ from deps.functions import (
     get_rotated_number_from_current_day,
 )
 from deps.log import print_error_log, print_log
+from deps.stats_cc import stats_cc_is_primary
 
 DISCORD_MESSAGE_MAX_LENGTH = 2000
 CODE_BLOCK_FENCE = "```"
 RETIRED_DAILY_STATS_NUMBERS = (17, 23)
+ROLLBACK_DAILY_STATS_NUMBERS = (6, 16)
 
 
 def available_daily_stats_numbers() -> list[int]:
@@ -57,14 +59,26 @@ def available_daily_stats_numbers() -> list[int]:
 
     The leaderboards use only the collected stats.cc data, which is ranked-only and has
     no wallbang field, so 17 (all-mode match count) and 23 (wallbangs) were retired.
+    stats.cc's rows are never flagged as rollbacks (the last real rollback was Nov 3;
+    zero rows in 740 since Nov 23), so 6 and 16 would post an empty leaderboard.
     """
-    return [number for number in range(28) if number not in RETIRED_DAILY_STATS_NUMBERS]
+    retired = set(RETIRED_DAILY_STATS_NUMBERS)
+    if stats_cc_is_primary():
+        retired.update(ROLLBACK_DAILY_STATS_NUMBERS)
+    return [number for number in range(28) if number not in retired]
 
 
-async def send_daily_stats_to_a_guild(guild: discord.Guild, stats_number: Optional[int] = None):
+async def send_daily_stats_to_a_guild(guild: discord.Guild, stats_number: Optional[int] = None) -> bool:
     """
-    Send the daily schedule stats to a specific guild
+    Send the daily schedule stats to a specific guild.
+    Returns True only when at least one message was delivered.
     """
+    if stats_number is not None and stats_number not in available_daily_stats_numbers():
+        print_error_log(
+            f"send_daily_stats_to_a_guild: Stats id {stats_number} is retired or unsupported by the current "
+            f"provider for guild {guild.name}."
+        )
+        return False
     guild_id = guild.id
     day_14 = 14
     day_30 = 30
@@ -74,11 +88,11 @@ async def send_daily_stats_to_a_guild(guild: discord.Guild, stats_number: Option
         print_error_log(
             f"\t⚠️ send_daily_stats_to_a_guild: Channel id (AI text) not found for guild {guild.name}. Skipping."
         )
-        return
+        return False
     channel = await data_access_get_channel(channel_id)
     if channel is None:
         print_error_log(f"\t⚠️ send_daily_stats_to_a_guild: Channel not found for guild {guild.name}. Skipping.")
-        return
+        return False
     today = get_now_eastern().date()
     last_14_days = today - timedelta(days=day_14)
     last_30_days = today - timedelta(days=day_30)
@@ -136,7 +150,7 @@ The rollbacks that removed points are not counted in this stats and will be show
         msg, file = await stats_ops_by_members(day_30, last_30_days)
         if file is not None:
             await channel.send(file=file, content=msg)
-            return  # Needed because we have a special case where we loop channel.send a file here
+            return True  # Needed because we have a special case where we loop channel.send a file here
     elif function_number == 12:
         msg = stats_user_best_duo(day_30, last_30_days)
     elif function_number == 13:
@@ -153,7 +167,7 @@ The rollbacks that removed points are not counted in this stats and will be show
             print_error_log(
                 f"send_daily_stats_to_a_guild: Error in stats_best_worse_map with safe_guard at {safe_guard}"
             )
-        return  # Needed because we have a special case where we loop channel.send
+        return True  # Needed because we have a special case where we loop channel.send
     elif function_number == 15:
         msg = stats_clutch_round_rate(day_60, last_60_days)
         msg_instruction = """The clutch rate shows the number of time a user is in a 1vX situation.
@@ -177,13 +191,14 @@ The rollbacks that added points are not counted in this stats and will be shown 
         msg = stats_count_breaching(day_30, last_30_days, 30)
         msg_instruction = (
             "That stats is about using a breach entry operators, not the amount of time someone breached a wall. "
-            "It counts the stats.cc playstyle rounds collected by the bot."
+            "The unit is one appearance per match (not rounds): each match where the operator was used counts "
+            "once, even if it was used in several rounds."
         )
     elif function_number == 24:
         msg = stats_total_attacker_fragger(day_30, last_30_days, 30)
         msg_instruction = (
-            "That stats is about rounds played as a front-line entry fragger. "
-            "It counts the stats.cc playstyle rounds collected by the bot."
+            "That stats counts one appearance per match as a front-line entry fragger "
+            "(not rounds): each match where the playstyle was recorded counts once."
         )
     elif function_number == 25:
         msg = stats_total_time_playing_siege(day_30, last_30_days, 30)
@@ -196,12 +211,13 @@ The rollbacks that added points are not counted in this stats and will be shown 
         msg_instruction = "The time includes all the time in voice channel regardless if in or not a match. The bot started collecting information since September 2024 (missing the first ~6 months of this server)."
     else:
         print_error_log(f"send_daily_stats_to_a_guild: No stats to show for random number {function_number}")
-        return
+        return False
     msg_len = len(msg)
     print_log(f"send_daily_stats_to_a_guild: Sending stats {function_number} to {guild.name} total size {msg_len}")
     await channel.send(content=fit_code_block_message(msg))
     if msg_instruction is not None:
         await channel.send(content=msg_instruction)
+    return True
 
 
 def fit_code_block_message(msg: str, max_length: int = DISCORD_MESSAGE_MAX_LENGTH) -> str:

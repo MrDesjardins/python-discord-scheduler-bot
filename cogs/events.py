@@ -44,6 +44,7 @@ from deps.data_access import (
     data_access_remove_voice_user_list,
     data_access_update_voice_user_list,
     data_access_get_voice_user_list,
+    data_access_get_voice_pending_events,
     data_access_get_pending_match_start_gif_message,
     data_access_record_pending_match_start_gif_candidate,
     data_access_clear_pending_match_start_gif_message,
@@ -78,13 +79,16 @@ from deps.models import ActivityTransition
 from deps.siege import (
     casefold_startswith,
     get_any_siege_activity,
+    get_siege_activity,
     get_aggregation_all_activities,
     get_statscc_activity,
+    merge_pending_activity_transitions,
     get_user_rank_siege,
     is_statscc_ranked_between_rounds,
     is_statscc_ranked_detail,
     is_statscc_ranked_match_start,
     parse_statscc_ranked_score_from_activity,
+    resolve_presence_transition_details,
     statscc_ranked_score_is_decided,
 )
 from deps.tribemarkets import infer_map_name
@@ -108,6 +112,11 @@ MESSAGE_ARCHIVE_SPOOL_BATCH_SIZE = 100
 # re-detection with the same roster is a brand new match, not the live one, and
 # must get its own GIF and its own TribeMarkets market.
 MATCH_START_LIVE_MATCH_MAX_MINUTES = 50
+
+# Bounded presence diagnostics: enough to reconstruct a missed GIF, not enough
+# to drown the log. Counted per guild+channel for the process lifetime.
+PRESENCE_DIAGNOSTIC_LIMIT_PER_CHANNEL = 20
+_presence_diagnostic_counts: dict[tuple[int, int], int] = {}
 
 
 def _is_ranked_match_activity(detail: str | None) -> bool:
@@ -576,10 +585,44 @@ class MyEventsCog(commands.Cog):
             self.cleanup_task = start_periodic_cache_cleanup()
             print_log("✅ Started periodic cache cleanup task")
 
+        # After a restart the in-memory voice map is empty. Without seeding it,
+        # the first presence refresh looks like a fresh match start and posts a
+        # duplicate GIF / re-runs Auto-LFG.
+        await self._seed_voice_activity_state()
+
         # Running all tasks concurrently and waiting for them to finish
         if tasks:
             await asyncio.gather(*tasks)
+        self.bot.setup_completed.set()
         print_log("✅ on_ready() completed, bot is fully initialized.")
+
+    async def _seed_voice_activity_state(self) -> None:
+        """Record current presence as the baseline so a restart cannot replay events."""
+        for guild in self.bot.guilds:
+            voice_channel_ids = await data_access_get_guild_voice_channel_ids(guild.id)
+            if not voice_channel_ids:
+                continue
+            for voice_channel_id in voice_channel_ids:
+                voice_channel = await data_access_get_channel(voice_channel_id)
+                if voice_channel is None:
+                    continue
+                existing = await data_access_get_voice_user_list(guild.id, voice_channel_id)
+                if existing:
+                    # on_ready also fires on gateway reconnects; never overwrite
+                    # live transitions that are already being tracked.
+                    continue
+                for member in voice_channel.members:
+                    if member.bot:
+                        continue
+                    activity = get_any_siege_activity(member)
+                    detail = activity.details if activity is not None else None
+                    await data_access_update_voice_user_list(
+                        guild.id,
+                        voice_channel_id,
+                        member.id,
+                        ActivityTransition(detail, detail),
+                    )
+        print_log("✅ Seeded voice activity baseline for restart safety.")
 
     def check_bot_permissions(self, channel: discord.TextChannel) -> dict:
         """Check the bot permissions in a specific channel"""
@@ -897,13 +940,28 @@ class MyEventsCog(commands.Cog):
         if not after.voice or not after.voice.channel:
             return  # Ignore users not in a voice channel
 
-        # Check for activity changes
-        before_activity = get_any_siege_activity(before)
-        after_activity = get_any_siege_activity(after)
-        before_details = before_activity.details if before_activity else None
-        after_details = after_activity.details if after_activity else None
+        # Check for activity changes. Resolve native vs stats.cc per side: one
+        # overlay can freeze in the menu while the other already shows the phase.
+        before_details, after_details = resolve_presence_transition_details(before, after)
 
         if before_details != after_details:
+            diagnostic_key = (guild_id, after.voice.channel.id)
+            diagnostic_count = _presence_diagnostic_counts.get(diagnostic_key, 0)
+            if diagnostic_count < PRESENCE_DIAGNOSTIC_LIMIT_PER_CHANNEL:
+                _presence_diagnostic_counts[diagnostic_key] = diagnostic_count + 1
+                native_before = get_siege_activity(before)
+                native_after = get_siege_activity(after)
+                statscc_before = get_statscc_activity(before)
+                statscc_after = get_statscc_activity(after)
+                print_log(
+                    "on_presence_update diagnostic: "
+                    f"guild={guild_id} channel={after.voice.channel.id} user={after.id} "
+                    f"native_before={native_before.details if native_before else None!r} "
+                    f"native_after={native_after.details if native_after else None!r} "
+                    f"statscc_before={statscc_before.details if statscc_before else None!r} "
+                    f"statscc_after={statscc_after.details if statscc_after else None!r} "
+                    f"chosen_before={before_details!r} chosen_after={after_details!r}"
+                )
             message = f"on_presence_update: User {after.display_name} changed activity from {before_details} to {after_details}"
             print_log(message)
             # A later presence update with the same detail used to erase an unprocessed
@@ -1038,7 +1096,10 @@ class MyEventsCog(commands.Cog):
                 # We detect this by looking for users who transitioned TO ranked-specific states like
                 # "Picking Operators: Ranked on..." which indicates match actually started
                 user_activities = await data_access_get_voice_user_list(guild_id, channel_id)
-                aggregation = get_aggregation_all_activities(user_activities)
+                pending_events = await data_access_get_voice_pending_events(guild_id, channel_id)
+                aggregation = get_aggregation_all_activities(
+                    merge_pending_activity_transitions(user_activities, pending_events)
+                )
                 number_users = len(user_activities)
                 if aggregation.looking_ranked_match >= 1 and number_users >= 1:
                     print_log(f"Detected ranked match start in guild {guild_id}, channel {channel_id}. Sending GIF.")

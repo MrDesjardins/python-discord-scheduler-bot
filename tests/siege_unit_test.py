@@ -544,3 +544,42 @@ def test_get_aggregation_siege_activity_looking_for_ranked_match_multiple_users(
     assert result.playing_rank == 2  # Two users now in ranked match
     assert result.playing_standard == 0
     assert result.looking_ranked_match == 2  # Two matches just started
+
+
+def test_stale_match_end_is_not_replayed_as_a_fresh_completion() -> None:
+    """A later presence update must not re-count a completion from >10 minutes ago.
+
+    Prod Dec 2026: a different member's activity change 16 minutes after a match
+    end re-triggered Auto-LFG with the old done_match_waiting_in_menu transition.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    stale = datetime.now(timezone.utc) - timedelta(minutes=16)
+    dict_users_activities: dict[int, ActivityTransition] = {
+        1: ActivityTransition("RANKED match - Round 3 / 6", "in MENU", updated_at=stale),
+    }
+    result = get_aggregation_siege_activity(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 0
+    assert result.count_in_menu == 1
+
+
+def test_fresh_match_end_still_counts_as_completion() -> None:
+    """The staleness guard must not swallow a real, just-observed completion."""
+    from datetime import datetime, timezone
+
+    dict_users_activities: dict[int, ActivityTransition] = {
+        1: ActivityTransition("RANKED match - Round 3 / 6", "in MENU", updated_at=datetime.now(timezone.utc)),
+    }
+    result = get_aggregation_siege_activity(dict_users_activities)
+    assert result.done_match_waiting_in_menu == 1
+
+
+def test_merge_pending_transitions_keeps_live_state_and_adds_lost_event() -> None:
+    """A fast requeue overwrites the completion; the merged view must still see it."""
+    from deps.siege import merge_pending_activity_transitions
+
+    live = {1: ActivityTransition("At the Main Menu", "In Queue")}
+    lost = ActivityTransition("In round: Ranked on Kanal", "At the Main Menu")
+    merged = merge_pending_activity_transitions(live, [lost])
+    assert merged[1] is live[1]
+    assert lost in merged.values()

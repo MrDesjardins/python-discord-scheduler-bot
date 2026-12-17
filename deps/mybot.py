@@ -1,6 +1,7 @@
 """Custom bot class for Discord bot"""
 
 import os
+import asyncio
 import logging
 import discord
 from discord import app_commands
@@ -25,6 +26,9 @@ class MyBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
         self.allowed_mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
         self.guild_emoji = {}  # Dict[str, Dict[str, str]]
+        # Set at the end of on_ready so background task loops never act on an
+        # empty activity cache (which would replay old events after a restart).
+        self.setup_completed = asyncio.Event()
         self.tree.error(self.on_app_command_error)
 
     async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:

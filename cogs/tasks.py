@@ -11,6 +11,7 @@ from deps.monthly_report import send_monthly_analytics_report_guild
 from deps.streak_functions import announce_streak_milestones_for_guild
 from deps.bot_common_actions import (
     check_voice_channel,
+    delete_expired_match_start_gifs,
     finish_match_gifs_from_r6_tracker,
     persist_matches_and_refresh_rank_roles,
     persist_user_full_information_cross_guilds,
@@ -51,13 +52,19 @@ class MyTasksCog(commands.Cog):
     async def start_task(self):
         """Wait for the bot to be ready, then start the task"""
         await self.bot.wait_until_ready()  # Wait until the bot is ready
-        # await self.bot.ready_event.wait()  # Wait for on_ready() to fully complete
+        # Task loops must not run before on_ready seeds the voice baseline: an
+        # early GIF/LFG read of an empty cache replays pre-restart events.
+        try:
+            await asyncio.wait_for(self.bot.setup_completed.wait(), timeout=180)
+        except asyncio.TimeoutError:
+            print_error_log("MyTasksCog>start_task: setup_completed timed out; starting tasks anyway.")
         print_log("MyTasksCog>start_task: Bot is ready, starting tasks...")
         self.check_voice_channel_task.start()  # Start the task when the cog is loaded
         self.send_queue_user_stats.start()  # Start the task when the cog is loaded
         self.tracker_block_alert_task.start()  # Poke the owner when tracker.gg needs a human check
         self.reconcile_tribemarkets_task.start()  # Recover delayed markets after restart and during the day
         self.finish_match_gifs_task.start()  # Score match-start GIFs when nobody in the squad runs stats.cc
+        self.delete_expired_match_start_gifs_task.start()  # Clean up GIFs after a restart interrupted delete_after
         self.send_daily_question_to_all_guild_task.start()  # Start the task when the cog is loaded
         self.daily_saving_active_user_match_stats_task.start()  # Start the task when the cog is loaded
         self.daily_saving_active_user_information_task.start()  # Start the task when the cog is loaded
@@ -102,6 +109,14 @@ class MyTasksCog(commands.Cog):
             await finish_match_gifs_from_r6_tracker()
         except Exception as e:
             print_error_log(f"finish_match_gifs_task task: {e}")
+
+    @tasks.loop(minutes=15)
+    async def delete_expired_match_start_gifs_task(self):
+        """Enforce persisted GIF deletion deadlines that a restart interrupted."""
+        try:
+            await delete_expired_match_start_gifs()
+        except Exception as e:
+            print_error_log(f"delete_expired_match_start_gifs_task task: {e}")
 
     @tasks.loop(minutes=30)
     async def reconcile_tribemarkets_task(self):

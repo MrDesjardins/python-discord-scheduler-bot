@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import List, Mapping, Optional, Union
 
 import discord
@@ -12,6 +13,11 @@ from deps.log import print_log
 from deps.tribemarkets import infer_map_name, unnamed_playlist_map
 
 NO_RANK_ROLE = "Unranked"
+
+# Maximum age for treating a stored activity transition as a new event. Past
+# this, only the current state counts; otherwise any later presence update in
+# the channel replays an old match start/end.
+VOICE_TRANSITION_MAX_AGE_MINUTES = 10
 
 siege_ranks = [
     "Legend",
@@ -219,12 +225,18 @@ def get_aggregation_siege_activity(
     playing_rank = 0
     playing_standard = 0
     looking_ranked_match = 0
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=VOICE_TRANSITION_MAX_AGE_MINUTES)
 
     for user_id, activity_before_after in dict_users_activities.items():
         if activity_before_after is None:
             continue
         bef = activity_before_after.before
         aft = activity_before_after.after
+        # An old transition is current state, not a fresh event. Without this
+        # any later presence update in the channel replayed the previous match
+        # end (prod Dec 2026: a 16-minute-old completion triggered Auto-LFG).
+        if activity_before_after.updated_at is not None and activity_before_after.updated_at < stale_cutoff:
+            bef = aft
         if bef is None and aft is None:
             game_not_started += 1
         if aft == "in MENU":
@@ -298,6 +310,38 @@ def get_any_siege_activity(member: discord.Member) -> Optional[discord.Activity]
     # The native-first rule from 421d5ca also accepted name-only Siege presence.
     # That can hide stats.cc's Ranked Flex operator-pick transition and skip the GIF and market.
     return get_statscc_activity(member) or native_activity
+
+
+def _is_placeholder_detail(detail: Optional[str]) -> bool:
+    """True when a source has no usable phase (missing, or sitting in a menu)."""
+    if detail is None or not detail.strip():
+        return True
+    return _casefold_in(detail, (*_STATSCC_MAIN_MENU, "in MENU"))
+
+
+def _select_presence_detail(
+    native_activity: Optional[discord.Activity], statscc_activity: Optional[discord.Activity]
+) -> Optional[str]:
+    """Pick the source that actually reports the player's phase for this transition.
+
+    Native Siege often freezes on "in MENU" while stats.cc already shows the
+    operator pick/in-round phase (and vice versa). Preferring the non-placeholder
+    source stops a stale overlay from hiding a start or faking an end.
+    """
+    native_detail = native_activity.details if native_activity is not None else None
+    statscc_detail = statscc_activity.details if statscc_activity is not None else None
+    if _is_placeholder_detail(native_detail) and not _is_placeholder_detail(statscc_detail):
+        return statscc_detail
+    return native_detail if native_detail is not None else statscc_detail
+
+
+def resolve_presence_transition_details(
+    before: discord.Member, after: discord.Member
+) -> tuple[Optional[str], Optional[str]]:
+    """Details for the before/after sides, each taken from its most informative source."""
+    before_detail = _select_presence_detail(get_siege_activity(before), get_statscc_activity(before))
+    after_detail = _select_presence_detail(get_siege_activity(after), get_statscc_activity(after))
+    return before_detail, after_detail
 
 
 _STATSCC_MATCH_END_SCORE_RE = re.compile(
@@ -557,12 +601,16 @@ def get_aggregation_statscc_activity(
     playing_rank = 0
     playing_standard = 0
     looking_ranked_match = 0
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=VOICE_TRANSITION_MAX_AGE_MINUTES)
 
     for user_id, activity_before_after in dict_users_activities.items():
         if activity_before_after is None:
             continue
         bef = activity_before_after.before
         aft = activity_before_after.after
+        # Same staleness rule as native: never replay an old completion.
+        if activity_before_after.updated_at is not None and activity_before_after.updated_at < stale_cutoff:
+            bef = aft
         if bef is None and aft is None:
             game_not_started += 1
         if _casefold_in(aft, ("At the Main Menu",)):
@@ -651,6 +699,23 @@ def get_aggregation_all_activities(
         siege_agg.playing_standard + statscc_agg.playing_standard,
         siege_agg.looking_ranked_match + statscc_agg.looking_ranked_match,
     )
+
+
+def merge_pending_activity_transitions(
+    dict_users_activities: Mapping[int, Union[ActivityTransition, None]],
+    pending_events: Optional[List[ActivityTransition]],
+) -> dict[int, Union[ActivityTransition, None]]:
+    """Add overwritten-but-unprocessed transitions for aggregation only.
+
+    Synthetic negative keys keep them apart from the live per-member state so
+    participant/roster lookups never see them.
+    """
+    merged: dict[int, Union[ActivityTransition, None]] = dict(dict_users_activities)
+    if not pending_events:
+        return merged
+    for index, event in enumerate(pending_events):
+        merged[-(index + 1)] = event
+    return merged
 
 
 def get_list_users_with_rank(bot: MyBot, members: List[discord.Member], guild_id: int) -> str:

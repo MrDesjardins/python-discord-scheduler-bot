@@ -51,6 +51,7 @@ KEY_GUILD_AI_TEXT_CHANNEL = "GuildAITextChannel"
 KEY_GUILD_ANALYTICS_REPORT_TEXT_CHANNEL = "GuildAnalyticsReportTextChannel"
 KEY_GUILD_ANALYTICS_REPORT_SENT = "GuildAnalyticsReportSent"
 KEY_GUILD_VOICE_CHANNEL_LIST_USER = "GuildVoiceChannelListUser"
+KEY_GUILD_VOICE_CHANNEL_PENDING_EVENTS = "GuildVoiceChannelPendingEvents"
 KEY_GUILD_LAST_BOT_MESSAGE_MAIN_TEXT_CHANNEL = "GuildLastBotMessageMainTextChannel"
 KEY_AI_COUNT = "AI_daily_Count"
 KEY_GUILD_AI_CONTEXT = "GuildAIPermanentContext"
@@ -61,8 +62,15 @@ KEY_LAST_MATCH_START_GIF = "LastMatchStartGif"
 KEY_LAST_MATCH_START_GIF_FINISHED_MAP = "LastMatchStartGifFinishedMap"
 KEY_PENDING_MATCH_START_GIF = "PendingMatchStartGif"
 KEY_MATCH_GIF_AWAITING_RESULT = "MatchGifAwaitingResult"
+KEY_MATCH_GIF_CLEANUP = "MatchGifCleanup"
 KEY_GUILD_PRIVATE_CHANNEL_CATEGORY = "GuildPrivateChannelCategory"
 KEY_GUILD_ACTIVE_PRIVATE_CHANNEL = "GuildActivePrivateChannel"
+
+# A voice transition that is older than this must not be replayed by a later
+# presence update from another member (prod: a 16-minute-old match end was
+# re-counted when a different player changed activity).
+VOICE_ACTIVITY_PENDING_EVENT_MAX_AGE_SECONDS = 10 * 60
+VOICE_ACTIVITY_PENDING_EVENT_LIMIT = 50
 
 
 async def data_access_get_guild(guild_id: int) -> Union[discord.Guild, None]:
@@ -650,9 +658,61 @@ async def data_access_update_voice_user_list(
             else:
                 to_save = activity_detail
 
+        # A real chained transition (match end -> menu, then menu -> queue within
+        # seconds) used to overwrite the first event before the five-second
+        # debounce read it, so Auto-LFG counted zero completions for a fast
+        # requeue. Preserve the overwritten transition for one consumer pass.
+        current = user_map.get(user_id)
+        if (
+            current is not None
+            and current.after is not None
+            and to_save.before == current.after
+            and current.before != current.after
+        ):
+            if current.updated_at is None:
+                current.updated_at = datetime.now(timezone.utc)
+            await _data_access_append_voice_pending_event(guild_id, channel_id, current)
+
         # Save the user which is None or a full activity detail
+        to_save.updated_at = datetime.now(timezone.utc)
         user_map[user_id] = to_save
         data_access_set_voice_user_list(guild_id, channel_id, user_map)
+
+
+async def _data_access_append_voice_pending_event(
+    guild_id: int, channel_id: int, transition: ActivityTransition
+) -> None:
+    """Keep a bounded, short-lived list of transitions overwritten before they were processed."""
+    key = f"{KEY_GUILD_VOICE_CHANNEL_PENDING_EVENTS}:{guild_id}:{channel_id}"
+    events = await get_cache(True, key) or []
+    now = datetime.now(timezone.utc)
+    fresh = [
+        event
+        for event in events
+        if isinstance(event, ActivityTransition)
+        and (
+            event.updated_at is None
+            or (now - event.updated_at).total_seconds() <= VOICE_ACTIVITY_PENDING_EVENT_MAX_AGE_SECONDS
+        )
+    ]
+    fresh.append(transition)
+    set_cache(True, key, fresh[-VOICE_ACTIVITY_PENDING_EVENT_LIMIT:], ALWAYS_TTL)
+
+
+async def data_access_get_voice_pending_events(guild_id: int, channel_id: int) -> list[ActivityTransition]:
+    """Transitions that were overwritten before a debounced check could consume them."""
+    key = f"{KEY_GUILD_VOICE_CHANNEL_PENDING_EVENTS}:{guild_id}:{channel_id}"
+    events = await get_cache(True, key) or []
+    now = datetime.now(timezone.utc)
+    return [
+        event
+        for event in events
+        if isinstance(event, ActivityTransition)
+        and (
+            event.updated_at is None
+            or (now - event.updated_at).total_seconds() <= VOICE_ACTIVITY_PENDING_EVENT_MAX_AGE_SECONDS
+        )
+    ]
 
 
 async def data_access_get_last_bot_message_in_main_text_channel(
@@ -874,6 +934,38 @@ def data_access_list_match_gifs_awaiting_result() -> list[dict[str, Any]]:
 def data_access_clear_match_gif_awaiting_result(message_id: int) -> None:
     """The GIF message has its final score (or is gone); stop looking for its result."""
     remove_cache(False, f"{KEY_MATCH_GIF_AWAITING_RESULT}:{message_id}")
+
+
+def data_access_schedule_match_gif_cleanup(
+    guild_id: int, channel_id: int, message_id: int, delete_at: datetime
+) -> None:
+    """Persist the GIF auto-delete deadline; discord.py's delete_after dies with the process."""
+    record = {
+        "guild_id": guild_id,
+        "channel_id": channel_id,
+        "message_id": message_id,
+        "delete_at": delete_at.astimezone(timezone.utc).isoformat(),
+    }
+    set_cache(False, f"{KEY_MATCH_GIF_CLEANUP}:{message_id}", record, TWO_HOUR_TTL)
+
+
+def data_access_list_due_match_gif_cleanups(now: Optional[datetime] = None) -> list[dict[str, Any]]:
+    """GIF cleanup records whose persisted deadline has passed."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    due: list[dict[str, Any]] = []
+    for record in get_values_by_prefix(f"{KEY_MATCH_GIF_CLEANUP}:"):
+        try:
+            delete_at = datetime.fromisoformat(str(record["delete_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if delete_at <= current:
+            due.append(record)
+    return due
+
+
+def data_access_clear_match_gif_cleanup(message_id: int) -> None:
+    """The GIF message was deleted (or is already gone)."""
+    remove_cache(False, f"{KEY_MATCH_GIF_CLEANUP}:{message_id}")
 
 
 async def data_access_get_guild_private_channel_category_id(guild_id: int) -> Union[int, None]:

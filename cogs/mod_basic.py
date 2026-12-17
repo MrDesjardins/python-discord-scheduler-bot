@@ -45,7 +45,15 @@ from deps.data_access import (
 )
 from deps.mybot import MyBot
 from deps.log import print_error_log, print_log, print_warning_log
-from deps.siege import NO_RANK_ROLE, get_any_siege_activity, is_no_rank_role, siege_ranks
+from deps.siege import (
+    NO_RANK_ROLE,
+    get_any_siege_activity,
+    get_siege_activity,
+    get_statscc_activity,
+    is_no_rank_role,
+    parse_statscc_ranked_score_from_activity,
+    siege_ranks,
+)
 from deps.functions_stats import send_daily_stats_to_a_guild
 from deps.match_start_gif import generate_match_start_gif
 from deps.tracker_block_alert import build_tracker_block_message
@@ -409,10 +417,19 @@ class ModBasic(commands.Cog):
                 continue
             for member in voice_channel.members:
                 activity = get_any_siege_activity(member)
-                if activity is not None:
-                    msg.append(
-                        f"{voice_channel.name} has {member.display_name} playing {activity.name} and {activity.details}"
-                    )
+                if activity is None:
+                    continue
+                native = get_siege_activity(member)
+                statscc = get_statscc_activity(member)
+                parsed_ranked = parse_statscc_ranked_score_from_activity(statscc) if statscc else None
+                score = ""
+                if parsed_ranked is not None:
+                    score = f" ranked_score={parsed_ranked.our_score}-{parsed_ranked.their_score}"
+                msg.append(
+                    f"{voice_channel.name} has {member.display_name} playing {activity.name} and {activity.details}"
+                    f" [chosen={activity.name!r} native={native.details if native else None!r}"
+                    f" stats.cc={statscc.details if statscc else None!r}{score}]"
+                )
         if len(msg) == 0:
             await interaction.followup.send("No activity found", ephemeral=True)
         else:
@@ -433,8 +450,14 @@ class ModBasic(commands.Cog):
             return
         guild = interaction.guild
         await interaction.response.defer(ephemeral=True)
-        await send_daily_stats_to_a_guild(guild, stats_id)
-        await interaction.followup.send(f"Generating stats for id {stats_id} completed!", ephemeral=True)
+        sent = await send_daily_stats_to_a_guild(guild, stats_id)
+        if sent:
+            await interaction.followup.send(f"Stats {stats_id} sent.", ephemeral=True)
+        else:
+            await interaction.followup.send(
+                f"Stats {stats_id} was not sent: the id is retired or unavailable for the current data provider.",
+                ephemeral=True,
+            )
 
     @app_commands.command(name=COMMAND_GENERATE_AI_SUMMARY)
     @admin_only
