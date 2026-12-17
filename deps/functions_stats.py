@@ -469,7 +469,7 @@ def stats_count_breaching(day: int, last_x_day: date, top: int) -> str:
     """
     stats = data_access_fetch_top_breacher(last_x_day, top)
     return build_msg_2_columns(
-        "breach playstyle rounds collected",
+        "breach matches collected",
         f"for people active in the last {day} days",
         ["Name", "Count"],
         stats,
@@ -483,7 +483,7 @@ def stats_total_attacker_fragger(day: int, last_x_day: date, top: int) -> str:
     """
     stats = data_access_fetch_attacker_fragger_count(last_x_day, top)
     return build_msg_2_columns(
-        "entry-fragger playstyle rounds collected",
+        "entry-fragger matches collected",
         f"for people active in the last {day} days",
         ["Name", "Count"],
         stats,

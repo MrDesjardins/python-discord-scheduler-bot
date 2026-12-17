@@ -58,10 +58,15 @@ def _fetch_ranked_match_ranking(
     )
 
 
-def _fetch_playstyle_rounds_ranking(playstyle_key: str, from_data: date, top: int) -> list[tuple[str, int]]:
-    """Rank active users on the stats.cc rounds they played in one playstyle."""
+def _fetch_playstyle_match_ranking(playstyle_key: str, from_data: date, top: int) -> list[tuple[str, int]]:
+    """Rank active users on the matches where a stats.cc playstyle was recorded.
+
+    The table has one deduplicated row per match and playstyle, so counting
+    distinct matches reports appearances; summing rounds_played would claim a
+    round unit the source snapshots cannot reconstruct reliably.
+    """
     query = f"""
-    SELECT user_info.display_name, SUM(user_match_playstyle_rounds.rounds_played) AS value
+    SELECT user_info.display_name, COUNT(DISTINCT user_match_playstyle_rounds.match_uuid) AS value
     FROM user_match_playstyle_rounds
     JOIN user_info ON user_info.id = user_match_playstyle_rounds.user_id
     WHERE user_match_playstyle_rounds.playstyle_key = :playstyle_key
@@ -121,13 +126,13 @@ def data_access_fetch_top_kill_per_match_rank(from_data: date, top: int) -> list
 
 
 def data_access_fetch_top_breacher(from_data: date, top: int) -> list[tuple[str, int]]:
-    """Rounds played as an attacker breacher, from the stats.cc playstyle rounds."""
-    return _fetch_playstyle_rounds_ranking("attacker-breacher", from_data, top)
+    """Matches where the attacker-breacher playstyle was recorded."""
+    return _fetch_playstyle_match_ranking("attacker-breacher", from_data, top)
 
 
 def data_access_fetch_attacker_fragger_count(from_data: date, top: int) -> list[tuple[str, int]]:
-    """Rounds played as an attacker entry fragger, from the stats.cc playstyle rounds."""
-    return _fetch_playstyle_rounds_ranking("attacker-entry-fragger", from_data, top)
+    """Matches where the attacker-entry-fragger playstyle was recorded."""
+    return _fetch_playstyle_match_ranking("attacker-entry-fragger", from_data, top)
 
 
 def data_access_fetch_time_played_siege(from_data: date, top: int) -> list[tuple[str, int]]:
