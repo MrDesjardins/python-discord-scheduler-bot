@@ -969,14 +969,15 @@ class MyEventsCog(commands.Cog):
         """
         try:
             await asyncio.sleep(5)  # Wait
+            await self._detach_debounced_task(f"lfg-{guild_id}-{channel_id}")
             await send_automatic_lfg_message(
                 self.bot, guild_id, channel_id
             )  # Send the actual command to see if we can send a message (depending of everyone state)
         except asyncio.CancelledError:
             pass  # Task was cancelled, cleanup will happen in finally
         finally:
-            async with self.last_task_lock:
-                self.last_task.pop(f"lfg-{guild_id}-{channel_id}", None)  # Remove the last task for the guild/channel
+            # A cancelled predecessor must not remove its replacement from the debounce map.
+            await self._detach_debounced_task(f"lfg-{guild_id}-{channel_id}")
 
     async def send_match_start_gif_debounced(self, guild_id: int, channel_id: int) -> None:
         """
@@ -1157,6 +1158,7 @@ class MyEventsCog(commands.Cog):
         """Debounce result GIF updates so one ranked result produces one final image update."""
         try:
             await asyncio.sleep(4)
+            await self._detach_debounced_task(f"matchgifresult-{guild_id}-{channel_id}")
             guild = self.bot.get_guild(guild_id)
             if guild is None:
                 return
@@ -1168,8 +1170,8 @@ class MyEventsCog(commands.Cog):
         except Exception as e:
             print_error_log(f"update_match_start_gif_result_debounced_cancellable_task: {e}")
         finally:
-            async with self.last_task_lock:
-                self.last_task.pop(f"matchgifresult-{guild_id}-{channel_id}", None)
+            # A cancelled predecessor must not remove its replacement from the debounce map.
+            await self._detach_debounced_task(f"matchgifresult-{guild_id}-{channel_id}")
 
     async def auto_move_custom_game_debounced(self, guild_id: int, channel_id: int) -> None:
         """

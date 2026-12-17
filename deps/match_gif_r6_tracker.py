@@ -36,7 +36,8 @@ def _estimated_match_start(match: UserFullMatchStats) -> Optional[datetime]:
 
 def _candidate_start_distance(match: UserFullMatchStats, gif_started_at: datetime) -> Optional[float]:
     """Seconds between the match start and the GIF post, or None when the match cannot be this GIF's."""
-    if match.is_rollback or not match.match_uuid or "ranked" not in str(match.session_type or "").lower():
+    # Substring matching also accepted Unranked and could attach another mode's result.
+    if match.is_rollback or not match.match_uuid or str(match.session_type or "").strip().casefold() != "ranked":
         return None
     estimated_start = _estimated_match_start(match)
     if estimated_start is None or abs(estimated_start - gif_started_at) > MATCH_START_TOLERANCE:

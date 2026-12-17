@@ -68,6 +68,7 @@ def test_previous_match_ending_just_before_the_gif_is_not_credited_to_it():
 def test_ignores_unranked_rollback_and_far_matches():
     matches = [
         tracker_match(uuid="standard", session_type="Standard"),
+        tracker_match(uuid="unranked", session_type="Unranked"),
         tracker_match(uuid="rollback", is_rollback=True),
         tracker_match(uuid="later", started_at=GIF_STARTED_AT + timedelta(minutes=40)),
         tracker_match(uuid="no-duration", duration_minutes=0),

@@ -94,7 +94,10 @@ def reconcile_match(
             match_uuid = str(getattr(match, "match_uuid", "")).strip()
             match_time = getattr(match, "match_timestamp", None)
             session_type = str(getattr(match, "session_type", "")).lower()
-            if not match_uuid or not isinstance(match_time, datetime) or "ranked" not in session_type:
+            # Substring matching accepted Unranked and could settle the wrong market.
+            if not match_uuid or not isinstance(match_time, datetime) or session_type.strip() != "ranked":
+                continue
+            if getattr(match, "is_rollback", False):
                 continue
             match_time = _utc(match_time)
             if match_time < start - timedelta(minutes=10) or match_time > start + RECONCILIATION_WINDOW:
@@ -105,8 +108,7 @@ def reconcile_match(
             rounds_played = int(getattr(match, "round_played_count", 0) or 0)
             rounds_played = max(
                 rounds_played,
-                int(getattr(match, "round_won_count", 0) or 0)
-                + int(getattr(match, "round_lost_count", 0) or 0),
+                int(getattr(match, "round_won_count", 0) or 0) + int(getattr(match, "round_lost_count", 0) or 0),
             )
             if duration_ms <= 0 and rounds_played <= 0:
                 continue
@@ -120,7 +122,20 @@ def reconcile_match(
         results = {bool(record.has_win) for record in by_member.values()}
         if len(results) != 1:
             continue
-        nearest = min(abs((_utc(record.match_timestamp) - start).total_seconds()) for record in by_member.values())
+        # Match timestamps are end times. Comparing them directly to market creation
+        # favored the previous game when its end was close to the new game's start.
+        nearest = min(
+            (
+                abs(
+                    (
+                        _utc(record.match_timestamp) - timedelta(milliseconds=record.match_duration_ms) - start
+                    ).total_seconds()
+                )
+                if record.match_duration_ms > 0
+                else abs((_utc(record.match_timestamp) - start).total_seconds())
+            )
+            for record in by_member.values()
+        )
         participant_count = len(by_member)
         if participant_count < 2 and market_age < SINGLE_PARTICIPANT_MINIMUM_AGE:
             continue
@@ -129,7 +144,14 @@ def reconcile_match(
         return None
 
     participant_count, _, match_uuid, records = max(ranked, key=lambda item: (item[0], -item[1], item[2]))
-    representative = min(records, key=lambda record: abs((_utc(record.match_timestamp) - start).total_seconds()))
+    representative = min(
+        records,
+        key=lambda record: abs(
+            (
+                _utc(record.match_timestamp) - timedelta(milliseconds=max(record.match_duration_ms, 0)) - start
+            ).total_seconds()
+        ),
+    )
     score = None
     rounds_won = getattr(representative, "round_won_count", None)
     rounds_lost = getattr(representative, "round_lost_count", None)

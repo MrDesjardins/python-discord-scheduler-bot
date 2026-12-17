@@ -1230,8 +1230,9 @@ async def send_automatic_lfg_message(bot: MyBot, guild_id: int, voice_channel_id
         )
         return
     # Redundant check since we checked with the data_access_get_voice_user_list but we want to be sure
-    user_count_vc = len(vc_channel.members)
-    if user_count_vc >= 5:
+    human_members = [member for member in vc_channel.members if not member.bot]
+    user_count_vc = len(human_members)
+    if user_count_vc == 0 or user_count_vc >= 5:
         # print_log(
         #     f"send_automatic_lfg_message: {user_count_vc} users in the voice channel, no need to send the message."
         # )
@@ -1246,7 +1247,6 @@ async def send_automatic_lfg_message(bot: MyBot, guild_id: int, voice_channel_id
         ready_to_play = aggregation.done_match_waiting_in_menu + aggregation.done_warming_up_waiting_in_menu
         already_playing = aggregation.playing_rank + aggregation.playing_standard
         if ready_to_play > 0 and ready_to_play > already_playing:
-            human_members = [member for member in vc_channel.members if not member.bot]
             list_users = get_lfg_user_mentions(bot, human_members, guild_id)
             rank_roles = get_lfg_compatible_rank_roles(vc_channel.guild, human_members)
             rank_mentions = get_lfg_rank_role_mentions(vc_channel.guild, human_members)

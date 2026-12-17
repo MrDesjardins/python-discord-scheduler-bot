@@ -269,8 +269,12 @@ class StatsCCClient:
             matches = self._get(f"profiles/{profile_id}/matches?playlist={playlist}")
             if not isinstance(matches, list) or not all(isinstance(match, dict) for match in matches):
                 raise StatsCCUnavailable("Malformed match history")
-            history.extend(matches)
-        return sorted(history, key=lambda match: _parse_time(match["ended_at"]), reverse=True)
+            # Cancelled games may lack an end timestamp and must not abort a valid batch.
+            history.extend(match for match in matches if match.get("end_reason") == "finished")
+        try:
+            return sorted(history, key=lambda match: _parse_time(match["ended_at"]), reverse=True)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise StatsCCUnavailable("Malformed finished match timestamp") from exc
 
     def download_matches(self, user: UserInfo) -> list[UserFullMatchStats]:
         """Fetch recent overlay matches. Empty/unsupported accounts must use another source."""

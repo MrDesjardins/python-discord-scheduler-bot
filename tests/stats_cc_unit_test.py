@@ -88,6 +88,24 @@ def test_malformed_history_is_unavailable(user, recorded):
             client.download_matches(user)
 
 
+def test_cancelled_match_without_end_time_does_not_hide_finished_match(user, recorded):
+    cancelled = {"end_reason": "canceled", "ended_at": None}
+    with (
+        StatsCCClient() as client,
+        patch.object(
+            client, "_get", side_effect=[[recorded["match"]], [cancelled], recorded["config"], recorded["detail"]]
+        ),
+    ):
+        assert len(client.download_matches(user)) == 1
+
+
+def test_finished_match_without_end_time_is_unavailable(user, recorded):
+    invalid = {**recorded["match"], "ended_at": None}
+    with StatsCCClient() as client, patch.object(client, "_get", side_effect=[[invalid], []]):
+        with pytest.raises(StatsCCUnavailable):
+            client.download_matches(user)
+
+
 def test_shared_match_details_are_fetched_once(recorded, user):
     with (
         StatsCCClient() as client,

@@ -82,6 +82,22 @@ def test_reconcile_rejects_non_ranked_or_far_matches():
     )
 
 
+def test_reconcile_uses_start_time_and_rejects_unranked():
+    previous = match(user_id=1, uuid="previous", offset_minutes=-2, won=False)
+    previous.match_duration_ms = 25 * 60_000
+    current = match(user_id=1, uuid="current", offset_minutes=25)
+    current.match_duration_ms = 25 * 60_000
+    unranked = match(user_id=1, uuid="unranked", offset_minutes=10)
+    unranked.session_type = "unranked"
+    result = reconcile_match(
+        started_at=START,
+        member_ids=[1],
+        matches_by_member={1: [previous, current, unranked]},
+        now=START + timedelta(minutes=65),
+    )
+    assert result is not None and result.match_uuid == "current"
+
+
 def test_reconcile_defers_a_market_that_is_too_new():
     result = reconcile_match(
         started_at=START,
