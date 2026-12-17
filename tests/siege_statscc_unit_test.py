@@ -148,6 +148,17 @@ def test_auto_lfg_counts_returns_to_menu_across_presence_sources() -> None:
     assert get_aggregation_all_activities(transitions).done_match_waiting_in_menu == 3
 
 
+def test_ranked_map_presence_routes_to_auto_lfg() -> None:
+    for before, after in (
+        ("Ranked Flex on Chalet", "in MENU"),
+        ("Chalet", "in MENU"),
+        ("Chalet", "Idle - at Main Menu"),
+    ):
+        assert get_aggregation_all_activities({1: ActivityTransition(before, after)}).done_match_waiting_in_menu == 1
+    activity = ActivityTransition("Match Ending: Ranked Flex on Chalet", "Ranked Flex on Chalet")
+    assert get_aggregation_all_activities({1: activity}).playing_rank == 1
+
+
 # --- _is_statscc_detail tests ---
 
 

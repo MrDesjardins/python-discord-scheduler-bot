@@ -583,7 +583,7 @@ def get_aggregation_statscc_activity(
             done_warming_up_waiting_in_menu += 1
 
         # Currently in a ranked match; any other match (including an unnamed playlist) counts as standard
-        if is_statscc_ranked_detail(aft):
+        if is_statscc_ranked_detail(aft) or is_statscc_ranked_between_rounds(aft):
             playing_rank += 1
         elif _is_statscc_any_match_detail(aft):
             playing_standard += 1
@@ -625,7 +625,14 @@ def get_aggregation_all_activities(
             siege_users[user_id] = None
             continue
         # Check if either detail string is a stats.cc pattern
-        if _is_statscc_detail(activity_before_after.before) or _is_statscc_detail(activity_before_after.after):
+        if (
+            _is_statscc_detail(activity_before_after.before)
+            or _is_statscc_detail(activity_before_after.after)
+            # Map-only and ranked-map presence otherwise falls through to native parsing,
+            # which misses the return to menu after stats.cc drops its phase prefix.
+            or is_statscc_ranked_between_rounds(activity_before_after.before)
+            or is_statscc_ranked_between_rounds(activity_before_after.after)
+        ):
             statscc_users[user_id] = activity_before_after
         else:
             siege_users[user_id] = activity_before_after
